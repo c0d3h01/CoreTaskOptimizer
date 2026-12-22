@@ -7,6 +7,7 @@ mod cpu;
 mod log;
 mod process;
 mod sched;
+mod tunables;
 
 use std::process::ExitCode;
 
