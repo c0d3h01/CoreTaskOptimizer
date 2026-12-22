@@ -2,6 +2,7 @@
 /bin/
 /build/
 /out/
+/target/
 
 # Editors and OS
 .cache/
