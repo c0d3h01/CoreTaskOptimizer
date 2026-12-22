@@ -3,9 +3,11 @@
 //! | File                  | Idea                                              |
 //! |-----------------------|---------------------------------------------------|
 //! | `services.rs`         | Drawing and touch input run before other work     |
+//! | `foreground.rs`       | Game and render threads stay on the fast cores    |
 //!
 //! To add one: implement [`Tweak`], then list it in [`enabled`] and `config.rs`.
 
+mod foreground;
 mod services;
 
 use crate::config::{Config, Mode};
@@ -47,6 +49,9 @@ pub fn enabled(config: &Config) -> Vec<Box<dyn Tweak>> {
     let mut tweaks: Vec<Box<dyn Tweak>> = Vec::new();
     if config.services {
         tweaks.push(Box::new(services::Services::default()));
+    }
+    if config.foreground {
+        tweaks.push(Box::new(foreground::Foreground::default()));
     }
     tweaks
 }
