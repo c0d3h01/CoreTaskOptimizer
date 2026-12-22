@@ -1,0 +1,152 @@
+//! Screen, battery and temperature: when to boost, and when to hold back.
+
+use std::fs;
+use std::time::{Duration, Instant};
+
+use crate::config::{Config, Mode};
+use crate::tunables::read;
+
+/// Asking for battery values can wake a sensor chip, so do it rarely.
+const BATTERY_INTERVAL: Duration = Duration::from_secs(30);
+
+/// How far values must recover before boosts resume, so that they don't flicker.
+const COOL_DOWN: i32 = 3;
+const RECHARGE: i32 = 5;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pause {
+    Hot,
+    LowBattery,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct Battery {
+    celsius: Option<i32>,
+    percent: Option<i32>,
+    discharging: bool,
+}
+
+pub struct Device {
+    backlight: Option<String>,
+    battery: Option<String>,
+    checked: Option<Instant>,
+    pause: Option<Pause>,
+}
+
+impl Device {
+    pub fn detect() -> Self {
+        Self { backlight: find_backlight(), battery: find_battery(), checked: None, pause: None }
+    }
+
+    /// Assumes the screen is on if the device doesn't tell.
+    pub fn screen_on(&self) -> bool {
+        self.backlight.as_deref().and_then(read).is_none_or(|brightness| brightness != "0")
+    }
+
+    pub fn knows_screen(&self) -> bool {
+        self.backlight.is_some()
+    }
+
+    pub fn pause(&self) -> Option<Pause> {
+        self.pause
+    }
+
+    /// The configured profile, or `Battery` while the device needs a break.
+    pub fn mode(&mut self, config: &Config) -> Mode {
+        if self.checked.is_none_or(|checked| checked.elapsed() >= BATTERY_INTERVAL) {
+            self.checked = Some(Instant::now());
+            self.pause = next_pause(self.read_battery(), config, self.pause);
+        }
+        if self.pause.is_some() {
+            Mode::Battery
+        } else {
+            config.profile
+        }
+    }
+
+    /// Forces a battery check, for when the limits changed.
+    pub fn recheck(&mut self) {
+        self.checked = None;
+    }
+
+    fn read_battery(&self) -> Battery {
+        let Some(dir) = &self.battery else {
+            return Battery::default();
+        };
+        let number = |file: &str| read(&format!("{dir}/{file}"))?.parse::<i32>().ok();
+        Battery {
+            // Reported in tenths of a degree. Ignore impossible values.
+            celsius: number("temp").map(|temp| temp / 10).filter(|temp| (-40..=100).contains(temp)),
+            percent: number("capacity"),
+            discharging: read(&format!("{dir}/status")).as_deref() == Some("Discharging"),
+        }
+    }
+}
+
+fn next_pause(battery: Battery, config: &Config, current: Option<Pause>) -> Option<Pause> {
+    let hot_limit = config.hot_battery - if current == Some(Pause::Hot) { COOL_DOWN } else { 0 };
+    let low_limit =
+        config.low_battery + if current == Some(Pause::LowBattery) { RECHARGE } else { 0 };
+    if battery.celsius.is_some_and(|celsius| celsius >= hot_limit) {
+        Some(Pause::Hot)
+    } else if battery.discharging && battery.percent.is_some_and(|percent| percent <= low_limit) {
+        Some(Pause::LowBattery)
+    } else {
+        None
+    }
+}
+
+fn find_backlight() -> Option<String> {
+    let panels = fs::read_dir("/sys/class/backlight").ok().into_iter().flatten().flatten();
+    panels
+        .map(|panel| format!("{}/brightness", panel.path().display()))
+        // Older devices expose the screen as an LED.
+        .chain(["/sys/class/leds/lcd-backlight/brightness".to_string()])
+        .find(|path| read(path).is_some())
+}
+
+fn find_battery() -> Option<String> {
+    let supplies = fs::read_dir("/sys/class/power_supply").ok()?;
+    let mut batteries: Vec<String> = supplies
+        .flatten()
+        .map(|supply| supply.path().display().to_string())
+        .filter(|dir| read(&format!("{dir}/type")).as_deref() == Some("Battery"))
+        .filter(|dir| read(&format!("{dir}/capacity")).is_some())
+        .collect();
+    // Android's standard name first; accessories such as a stylus can have one too.
+    batteries.sort_by_key(|dir| !dir.ends_with("/battery"));
+    batteries.into_iter().next()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn battery(celsius: i32, percent: i32, discharging: bool) -> Battery {
+        Battery { celsius: Some(celsius), percent: Some(percent), discharging }
+    }
+
+    #[test]
+    fn pauses_when_hot_until_cooled_down() {
+        let config = Config::default();
+        assert_eq!(next_pause(battery(42, 80, true), &config, None), None);
+        assert_eq!(next_pause(battery(43, 80, true), &config, None), Some(Pause::Hot));
+        assert_eq!(next_pause(battery(41, 80, true), &config, Some(Pause::Hot)), Some(Pause::Hot));
+        assert_eq!(next_pause(battery(39, 80, true), &config, Some(Pause::Hot)), None);
+    }
+
+    #[test]
+    fn pauses_on_low_battery_unless_charging() {
+        let config = Config::default();
+        let low = Some(Pause::LowBattery);
+        assert_eq!(next_pause(battery(30, 15, true), &config, None), low);
+        assert_eq!(next_pause(battery(30, 15, false), &config, None), None);
+        assert_eq!(next_pause(battery(30, 20, true), &config, low), low);
+        assert_eq!(next_pause(battery(30, 21, true), &config, low), None);
+    }
+
+    #[test]
+    fn unknown_battery_never_pauses() {
+        assert_eq!(next_pause(Battery::default(), &Config::default(), None), None);
+    }
+}

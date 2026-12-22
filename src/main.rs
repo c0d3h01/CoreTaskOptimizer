@@ -4,6 +4,7 @@
 
 mod config;
 mod cpu;
+mod device;
 mod log;
 mod process;
 mod sched;
