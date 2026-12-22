@@ -5,8 +5,7 @@ set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")"
 
 ABIS=(arm64-v8a armeabi-v7a x86 x86_64)
-BUILD_TYPE=${BUILD_TYPE:-Release}
-ANDROID_PLATFORM=${ANDROID_PLATFORM:-android-21}
+API=21
 ZIP=out/CoreTaskOptimizer.zip
 
 usage() {
@@ -16,16 +15,36 @@ Usage: ./build.sh [command]
   all        Build every ABI (default)
   <abi>      Build one of: ${ABIS[*]}
   package    Build every ABI and create $ZIP
-  lint       Run shellcheck on the scripts
-  clean      Remove build/, bin/ and out/
+  lint       Check formatting, Rust code and shell scripts
+  test       Run the unit tests on a connected device or emulator
+  clean      Remove target/ and out/
 
-Environment: ANDROID_NDK, BUILD_TYPE ($BUILD_TYPE), ANDROID_PLATFORM ($ANDROID_PLATFORM)
+Set ANDROID_NDK to use a specific NDK.
 USAGE
 }
 
 die() {
     echo "error: $*" >&2
     exit 1
+}
+
+# Prefers rustup, because other Rust installs usually lack the Android targets.
+cargo() {
+    if command -v rustup >/dev/null; then
+        rustup run stable cargo "$@"
+    else
+        command cargo "$@"
+    fi
+}
+
+target_of() {
+    case $1 in
+        arm64-v8a) echo aarch64-linux-android ;;
+        armeabi-v7a) echo armv7-linux-androideabi ;;
+        x86) echo i686-linux-android ;;
+        x86_64) echo x86_64-linux-android ;;
+        *) return 1 ;;
+    esac
 }
 
 # Uses ANDROID_NDK or ANDROID_NDK_HOME, else the newest NDK in the Android SDK.
@@ -39,25 +58,28 @@ find_ndk() {
         done
     fi
     [[ -n $ndk ]] || die "Android NDK not found. Install it with Android Studio or set ANDROID_NDK."
-    TOOLCHAIN=$ndk/build/cmake/android.toolchain.cmake
-    [[ -f $TOOLCHAIN ]] || die "no CMake toolchain in $ndk"
+    NDK_BIN=$(find "$ndk/toolchains/llvm/prebuilt" -mindepth 2 -maxdepth 2 -name bin 2>/dev/null | head -n 1)
+    [[ -n $NDK_BIN ]] || die "no toolchain in $ndk"
     echo "NDK: $ndk"
 }
 
-build_abi() {
-    local abi=$1 generator=()
-    if command -v ninja >/dev/null; then generator=(-G Ninja); fi
+# Tells Cargo to link with the NDK's compiler for this target.
+use_linker() {
+    local target=$1 name
+    name=$(tr 'a-z-' 'A-Z_' <<<"$target")
+    export "CARGO_TARGET_${name}_LINKER=$NDK_BIN/${target/armv7-/armv7a-}$API-clang"
+    # Needed on devices with 16 KB memory pages.
+    export "CARGO_TARGET_${name}_RUSTFLAGS=-C link-arg=-Wl,-z,max-page-size=16384"
+}
 
-    echo "Building $abi ($BUILD_TYPE)"
-    rm -rf "build/${abi:?}"
-    cmake -S . -B "build/$abi" ${generator[@]+"${generator[@]}"} \
-        -DCMAKE_TOOLCHAIN_FILE="$TOOLCHAIN" \
-        -DANDROID_ABI="$abi" \
-        -DANDROID_PLATFORM="$ANDROID_PLATFORM" \
-        -DCMAKE_BUILD_TYPE="$BUILD_TYPE"
-    cmake --build "build/$abi" --parallel
-    mkdir -p "bin/$abi"
-    cp "build/$abi/task_optimizer" "bin/$abi/"
+build_abi() {
+    local abi=$1 target
+    target=$(target_of "$abi")
+    use_linker "$target"
+    echo "Building $abi"
+    cargo build --release --locked --target "$target"
+    mkdir -p "out/bin/$abi"
+    cp "target/$target/release/task_optimizer" "out/bin/$abi/"
 }
 
 build_all() {
@@ -68,27 +90,54 @@ build_all() {
 
 package() {
     build_all
-    mkdir -p out
     rm -f "$ZIP"
     # An explicit list keeps development files out of the module.
-    zip -qr9 -X "$ZIP" META-INF module.prop customize.sh service.sh LICENSE \
-        "${ABIS[@]/#/bin/}"
+    zip -qr9 -X "$ZIP" META-INF module.prop \
+        customize.sh service.sh LICENSE
+    (cd out && zip -qr9 -X "${ZIP#out/}" bin)
     echo "Created $ZIP"
 }
 
 lint() {
+    cargo fmt --check
+    cargo clippy --locked --target aarch64-linux-android --all-targets -- -D warnings
     shellcheck build.sh
     shellcheck -s sh customize.sh service.sh
+    local version
+    version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml)
+    grep -qx "version=$version" module.prop || die "versions in Cargo.toml and module.prop differ"
+}
+
+# The code uses Android's kernel interfaces, so the tests run there too.
+run_tests() {
+    find_ndk
+    local abi target
+    abi=$(adb shell getprop ro.product.cpu.abi | tr -d '\r')
+    target=$(target_of "$abi") || die "no supported device connected"
+    use_linker "$target"
+    # Cargo passes the test program to this command.
+    export "CARGO_TARGET_$(tr 'a-z-' 'A-Z_' <<<"$target")_RUNNER=bash $PWD/build.sh run-on-device"
+    cargo test --locked --target "$target"
+}
+
+run_on_device() {
+    local remote=/data/local/tmp/task_optimizer_test code=0
+    adb push "$1" "$remote" >/dev/null
+    adb shell "chmod 755 $remote && TMPDIR=/data/local/tmp $remote" || code=$?
+    adb shell rm -f "$remote"
+    return "$code"
 }
 
 case ${1:-all} in
     all) build_all ;;
     package) package ;;
     lint) lint ;;
-    clean) rm -rf build bin out ;;
+    test) run_tests ;;
+    run-on-device) run_on_device "$2" ;; # Used by run_tests
+    clean) rm -rf target out ;;
     -h | --help | help) usage ;;
     *)
-        [[ " ${ABIS[*]} " == *" $1 "* ]] || { usage >&2; die "unknown command or ABI: $1"; }
+        target_of "$1" >/dev/null || { usage >&2; die "unknown command or ABI: $1"; }
         find_ndk
         build_abi "$1"
         ;;

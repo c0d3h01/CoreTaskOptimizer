@@ -16,6 +16,3 @@ rm -rf "${MODPATH:?}/bin" "${MODPATH:?}/LICENSE"
 
 set_perm_recursive "$MODPATH" 0 0 0755 0644
 set_perm "$MODPATH/task_optimizer" 0 0 0755
-
-ui_print "- Runs once, about 30 seconds after each boot"
-ui_print "- Log: /data/adb/modules/task_optimizer/logs/main.log"
