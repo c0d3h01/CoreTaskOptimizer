@@ -1,46 +1,52 @@
-name: Android Build Test
+name: Build
 
 on:
   push:
-    branches: [ main ]
+    branches: [main]
+    tags: ["v*"]
   pull_request:
-    branches: [ main ]
+    branches: [main]
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   build:
     runs-on: ubuntu-latest
-
-    env:
-      BUILD_TYPE: Release
-      ANDROID_PLATFORM: android-21
-      ANDROID_NDK: ${{ github.workspace }}/android-ndk
-
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - name: Set up Java (required for some Android tools)
-        uses: actions/setup-java@v4
+      - name: Lint scripts
+        run: ./build.sh lint
+
+      - name: Build and package
+        run: ANDROID_NDK="$ANDROID_NDK_LATEST_HOME" ./build.sh package
+
+      - uses: actions/upload-artifact@v7
         with:
-          java-version: '17'
-          distribution: 'temurin'
+          name: CoreTaskOptimizer
+          path: out/CoreTaskOptimizer.zip
+          if-no-files-found: error
 
-      - name: Install Android NDK
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y unzip wget
-          NDK_VERSION=r26c
-          wget https://dl.google.com/android/repository/android-ndk-${NDK_VERSION}-linux.zip
-          unzip android-ndk-${NDK_VERSION}-linux.zip -d ${{ github.workspace }}
-          mv ${{ github.workspace }}/android-ndk-${NDK_VERSION} $ANDROID_NDK
+  # Pushing a v* tag prepares a draft release for review.
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
 
-      - name: Install CMake & Ninja
-        run: |
-          sudo apt-get install -y cmake ninja-build
+      - name: Check that the tag matches module.prop
+        run: test "$GITHUB_REF_NAME" = "v$(sed -n 's/^version=//p' module.prop)"
 
-      - name: Make build script executable
-        run: chmod +x build.sh
+      - uses: actions/download-artifact@v8
+        with:
+          name: CoreTaskOptimizer
 
-      - name: Run full build
-        run: ./build.sh all
+      - name: Create draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" CoreTaskOptimizer.zip --draft --verify-tag --generate-notes
