@@ -1,151 +1,71 @@
 # Core Task Optimizer
 
-A Root module that improves system responsiveness by applying precise CPU affinity, scheduler, and I/O priority policies to critical system tasks via direct Linux syscalls — with zero persistent overhead after the initial boot run.
+A root module for Android that keeps the app you're using smooth and moves background work out of its way. A small Rust daemon does the work, and puts everything back when you disable the module.
 
-<a href="https://t.me/c0d3h01prjkts"><img src="https://img.shields.io/badge/Telegram-Channel-blue?logo=telegram&style=social"></a>
+[Download](https://github.com/c0d3h01/CoreTaskOptimizer/releases/latest) · [Changelog](CHANGELOG.md) · [Telegram](https://t.me/c0d3h01prjkts)
 
-## Why This Module
+## What it does
 
-Most Android performance tweaks rely on shell scripts calling `renice` or writing to `/proc` sysfs entries. This introduces process spawn overhead, depends on userspace tooling availability, and applies policies at the process level rather than the thread level.
-
-Core Task Optimizer takes a different approach:
-
-- **Direct syscalls** — `sched_setaffinity`, `sched_setscheduler`, `setpriority`, `ioprio_set` called directly
-- **Thread-level precision** — policies applied to every thread in `/proc/<pid>/task`, not just the parent process
-- **One-shot at boot** — runs once after boot completion, then exits. No daemons, no polling loops, no persistent memory footprint
-- **Dynamic CPU topology detection** — reads `/sys/devices/system/cpu/cpu*/cpufreq/cpuinfo_max_freq` at runtime to correctly identify performance and efficiency cores on any SoC
-
-## How It Works
-
-```
-Boot completed + 30s grace period
-        │
-        ▼
-task_optimizer binary starts
-        │
-        ├─► Detect CPU topology (perf vs efficiency cores)
-        │
-        ├─► Scan /proc for matching process names
-        │
-        ├─► For each match: enumerate /proc/<pid>/task threads
-        │
-        ├─► Apply per-group policy to each thread ID
-        │   ├── HIGH_PRIO  → nice -10, affinity → perf cores
-        │   ├── RT_TASKS   → SCHED_FIFO prio 50, affinity → perf cores
-        │   └── LOW_PRIO   → nice +5, affinity → eff cores, ioprio class 3
-        │
-        └─► Log results to /data/adb/modules/task_optimizer/logs/
-```
-
-The binary matches process names against entries in `/proc/<pid>/comm` using `std::regex`. All operations include retry logic (up to 3 attempts) to handle transient failures during the early boot window.
-
-## Optimization Targets
-
-| Group | Processes | Policy Applied |
+| Tweak | Effect | Source |
 |---|---|---|
-| High Priority | `servicemanager`, `zygote`, `system_server`, `surfaceflinger`, `kblockd`, `writeback`, `composer` | nice -10, perf core affinity |
-| Real-Time | `kgsl_worker_thread`, `crtc_commit`, `crtc_event`, `pp_event`, `fts_wq`, `nvt_ts_work` | SCHED_FIFO priority 50, perf core affinity |
-| Background | `f2fs_gc`, `wlan_logging_th` | nice +5, efficiency core affinity, I/O priority class 3 |
+| `services` | Drawing and touch input run before other work; log collectors and storage cleanup run after it | [services.rs](src/tweaks/services.rs) |
+| `foreground` | Game threads of the app on screen stay on the fast cores | [foreground.rs](src/tweaks/foreground.rs) |
+| `background_cores` | Background apps stay on the efficient cores | [background_cores.rs](src/tweaks/background_cores.rs) |
+| `cpu_boost` | The CPU speeds up sooner for the app on screen, and later for background work | [cpu_boost.rs](src/tweaks/cpu_boost.rs) |
+| `memory` | Memory settings that suit compressed swap | [memory.rs](src/tweaks/memory.rs) |
 
-## Requirements
+Each source file starts with a plain explanation of how the tweak works and where its limits are.
 
-- **Root manager:** Magisk v20.4+, KernelSU v0.6.6+, or APatch
-- **Android:** 8.0 (API 26) or higher recommended
-- **Architecture:** ARM64 (arm64-v8a) preferred; armeabi-v7a, x86, x86_64 also supported
+The daemon checks what your device supports and skips the rest. It saves each original value before changing it, and if a vendor service keeps changing a setting back, it leaves that setting alone. It doesn't touch CPU frequency limits, thermal protection, the low memory killer or SELinux.
 
-## Installation
+## Install
 
-1. Download the latest `CoreTaskOptimizer.zip` from the [Releases](https://github.com/c0d3h01/CoreTaskOptimizer/releases) page
-2. Open your root manager (Magisk / KernelSU / APatch)
-3. Navigate to **Modules → Install from storage**
-4. Select the downloaded zip and flash it
-5. Reboot your device
+You need Magisk 20.4+, KernelSU or APatch. ARM and x86 are supported, 32-bit and 64-bit.
 
-The module runs automatically approximately 30 seconds after boot completes.
+1. Download the zip from the [latest release](https://github.com/c0d3h01/CoreTaskOptimizer/releases/latest).
+2. In your root manager, install it from storage under **Modules**.
+3. Reboot. The daemon starts about 30 seconds after the phone has booted.
 
-## Verifying Operation
-
-After the first reboot, check the main log to confirm the module ran successfully:
+To see what it's doing, press the module's **Action** button. If your root manager has none, run this as root:
 
 ```sh
-cat /data/adb/modules/task_optimizer/logs/main.log
+/data/adb/modules/task_optimizer/task_optimizer status
 ```
 
-A successful run ends with a summary line similar to:
+## Settings
 
-```
-[xxxx-xx-xx xx:xx:xx] Operations: 84 | Success: 81 | Failed: 3
-[xxxx-xx-xx xx:xx:xx] === System Optimization Completed ===
-```
+Edit `/data/adb/task_optimizer/config.conf`. Changes apply within about 15 seconds, and updates keep your settings.
 
-If the binary encountered errors, check:
+| Profile | Use it for |
+|---|---|
+| `battery` | No boosts, only the tweaks that hold background work back |
+| `balanced` | The default: a small boost, and fast cores for games |
+| `performance` | A larger boost, and fast cores for every app on screen and for drawing. Uses more battery |
+
+You can also turn single tweaks off, and choose at which temperature and charge level boosts pause.
+
+## If something goes wrong
+
+Disable the module in your root manager. The daemon notices within about 15 seconds and restores the original settings. The log is `/data/adb/task_optimizer/daemon.log`; please attach it when you open an issue.
+
+> [!WARNING]
+> Changing how the kernel schedules work can make some devices unstable. All changes are gone after a reboot with the module disabled.
+
+## Build
+
+You need [rustup](https://rustup.rs) and the Android NDK. The script finds an NDK installed by Android Studio; otherwise set `ANDROID_NDK`.
 
 ```sh
-cat /data/adb/modules/task_optimizer/logs/error.log
+rustup toolchain install   # once, installs what rust-toolchain.toml lists
+./build.sh package         # all ABIs, creates out/CoreTaskOptimizer.zip
+./build.sh lint            # formatting, Clippy and shellcheck
+./build.sh test            # unit tests on a connected device or emulator
 ```
 
-Log files are automatically rotated at 1 MB to prevent unbounded growth.
+[`src/main.rs`](src/main.rs) lists the source files and [`src/tweaks/mod.rs`](src/tweaks/mod.rs) explains how to add a tweak. Open an issue before a large change, and test on a real device.
 
-## Build from Source
-
-### Prerequisites
-
-- Android NDK r26c or later
-- CMake 3.18.1+
-- Ninja
-
-### Building All ABIs
-
-```sh
-export ANDROID_NDK=/path/to/your/ndk
-chmod +x build.sh
-./build.sh all
-```
-
-Binaries are output to `bin/<abi>/task_optimizer`.
-
-### Building a Specific ABI
-
-```sh
-./build.sh arm64-v8a
-./build.sh armeabi-v7a
-./build.sh x86
-./build.sh x86_64
-```
-
-### Build Options
-
-| Variable | Default | Description |
-|---|---|---|
-| `BUILD_TYPE` | `Release` | `Release` or `Debug` |
-| `ANDROID_PLATFORM` | `android-21` | Minimum Android API level |
-| `ANDROID_NDK` | *(required)* | Path to NDK root directory |
-
-Release builds apply `-O3 -flto -ffunction-sections -fdata-sections` and strip the final binary.
-
-## Safety Notice
-
-This module modifies kernel scheduling parameters for running processes. While the changes are non-persistent and reset on reboot, please be aware of the following:
-
-- **Test on non-production devices first.** Applying `SCHED_FIFO` to incorrect processes can cause system hangs.
-- **Some devices may behave unexpectedly.** SoCs with custom scheduler patches (e.g., vendor-modified EAS) may not respond as expected to affinity changes.
-- **Root access required.** This module will not install or function without a supported root manager.
-- The module does not modify any system partitions. Uninstalling via your root manager fully removes all effects.
-
-## Contributing
-
-Contributions are welcome. Please open an issue before submitting a pull request for non-trivial changes so the approach can be discussed first.
-
-- Follow the existing code style (C++17, no exceptions in hot paths)
-- Test on at least one physical device before submitting
-- Update `common/install.sh` version strings when bumping the version
+To release, set the same version in `Cargo.toml` and `module.prop`, raise `versionCode`, update `CHANGELOG.md` and push a matching `v*` tag. CI then drafts a release with the zip. After publishing it, point `update.json` at the new zip.
 
 ## License
 
-This project is licensed under the [MIT LICENSE](LICENSE)
-
-## Acknowledgements
-
-[MMT Extended](https://github.com/Zackptg5/MMT-Extended) the Magisk module framework used as the foundation for the installer scripts.
-
-The [Magisk](https://github.com/topjohnwu/Magisk), [KernelSU](https://kernelsu.org/), and [APatch](https://github.com/bmax121/APatch) projects and their communities — for building and maintaining the root management ecosystem that makes modules like this possible.
+[MIT](LICENSE)

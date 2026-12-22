@@ -1,11 +1,47 @@
 #!/system/bin/sh
+# Sourced by Magisk, KernelSU and APatch after they extract the module.
 
-# Permissions
-set_permissions() {
-  set_perm_recursive "$MODPATH" 0 0 0755 0644
-  set_perm_recursive "$MODPATH/bin" 0 0 0755 0755
-}
+DATA_DIR=/data/adb/task_optimizer
 
-SKIPUNZIP=1
-unzip -qjo "$ZIPFILE" 'common/functions.sh' -d $TMPDIR >&2
-. $TMPDIR/functions.sh
+if [ "$APATCH" = true ]; then
+  ui_print "- Root manager: APatch"
+elif [ "$KSU" = true ]; then
+  ui_print "- Root manager: KernelSU"
+else
+  ui_print "- Root manager: Magisk"
+fi
+
+case "$ARCH" in
+  arm64) ABI_DIR=arm64-v8a ;;
+  arm) ABI_DIR=armeabi-v7a ;;
+  x64) ABI_DIR=x86_64 ;;
+  x86) ABI_DIR=x86 ;;
+  *) abort "! Unsupported architecture: $ARCH" ;;
+esac
+
+mv -f "$MODPATH/bin/$ABI_DIR/task_optimizer" "$MODPATH/task_optimizer" ||
+  abort "! The zip has no $ABI_DIR binary"
+rm -rf "${MODPATH:?}/bin" "${MODPATH:?}/LICENSE"
+
+set_perm_recursive "$MODPATH" 0 0 0755 0644
+for FILE in task_optimizer service.sh action.sh uninstall.sh; do
+  set_perm "$MODPATH/$FILE" 0 0 0755
+done
+
+# Find out now rather than after a reboot. Recoveries may lack Android's libraries.
+if [ "$BOOTMODE" = true ]; then
+  VERSION=$("$MODPATH/task_optimizer" version 2>&1) ||
+    abort "! The $ABI_DIR binary does not run on this device: $VERSION"
+  ui_print "- Installed version $VERSION for $ABI_DIR"
+fi
+
+mkdir -p "$DATA_DIR"
+if [ -f "$DATA_DIR/config.conf" ]; then
+  ui_print "- Kept your settings"
+else
+  cp "$MODPATH/config.conf" "$DATA_DIR/config.conf"
+fi
+rm -f "$MODPATH/config.conf"
+
+ui_print "- Settings: $DATA_DIR/config.conf"
+ui_print "- Reboot to start. The module's Action button shows its status."
