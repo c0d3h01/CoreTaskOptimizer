@@ -20,7 +20,15 @@ The daemon checks what your device supports and skips the rest. It saves each or
 
 ## Install
 
-You need Magisk 20.4+, KernelSU or APatch. ARM and x86 are supported, 32-bit and 64-bit.
+The same zip works with every supported root manager:
+
+| Root manager | Tested with |
+|---|---|
+| Magisk 20.4+ | 31.1 |
+| KernelSU | 3.3.2 |
+| APatch | 11307 |
+
+These tests ran on an Android 13 emulator (64-bit ARM). The zip also contains builds for 32-bit ARM and x86.
 
 1. Download the zip from the [latest release](https://github.com/c0d3h01/CoreTaskOptimizer/releases/latest).
 2. In your root manager, install it from storage under **Modules**.

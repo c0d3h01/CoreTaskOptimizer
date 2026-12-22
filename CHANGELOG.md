@@ -1,6 +1,6 @@
 # Changelog
 
-## 3.0.0 (unreleased)
+## 3.0.0 (2026-12-22)
 
 The module is now a small background daemon, rewritten in Rust.
 
