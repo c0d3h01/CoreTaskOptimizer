@@ -1,6 +1,12 @@
 //! What gets tuned. Each file is one idea and starts with how it works.
 //!
+//! | File                  | Idea                                              |
+//! |-----------------------|---------------------------------------------------|
+//! | `services.rs`         | Drawing and touch input run before other work     |
+//!
 //! To add one: implement [`Tweak`], then list it in [`enabled`] and `config.rs`.
+
+mod services;
 
 use crate::config::{Config, Mode};
 use crate::cpu::Topology;
@@ -37,6 +43,10 @@ pub trait Tweak {
     }
 }
 
-pub fn enabled(_config: &Config) -> Vec<Box<dyn Tweak>> {
-    Vec::new()
+pub fn enabled(config: &Config) -> Vec<Box<dyn Tweak>> {
+    let mut tweaks: Vec<Box<dyn Tweak>> = Vec::new();
+    if config.services {
+        tweaks.push(Box::new(services::Services::default()));
+    }
+    tweaks
 }
