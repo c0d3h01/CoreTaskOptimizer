@@ -24,7 +24,7 @@ mv -f "$MODPATH/bin/$ABI_DIR/task_optimizer" "$MODPATH/task_optimizer" ||
 rm -rf "${MODPATH:?}/bin" "${MODPATH:?}/LICENSE"
 
 set_perm_recursive "$MODPATH" 0 0 0755 0644
-for FILE in task_optimizer service.sh uninstall.sh; do
+for FILE in task_optimizer service.sh action.sh uninstall.sh; do
   set_perm "$MODPATH/$FILE" 0 0 0755
 done
 
@@ -44,4 +44,4 @@ fi
 rm -f "$MODPATH/config.conf"
 
 ui_print "- Settings: $DATA_DIR/config.conf"
-ui_print "- Reboot to start."
+ui_print "- Reboot to start. The module's Action button shows its status."
