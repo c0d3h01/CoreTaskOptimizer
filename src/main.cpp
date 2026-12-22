@@ -1,466 +1,266 @@
-#include <algorithm>
-#include <array>
-#include <atomic>
-#include <chrono>
-#include <filesystem>
-#include <fstream>
-#include <iomanip>
-#include <iostream>
-#include <mutex>
-#include <optional>
-#include <regex>
+// One-shot tuner: applies nice, scheduler, CPU affinity and I/O priority to
+// selected system tasks, writes a log, and exits.
+//
+// Usage: task_optimizer [log_dir]
+
+#include <dirent.h>
 #include <sched.h>
+#include <sys/resource.h>
+#include <sys/stat.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+
+#include <algorithm>
+#include <cerrno>
+#include <cstdarg>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
-#include <sstream>
+#include <ctime>
+#include <initializer_list>
 #include <string>
 #include <string_view>
-#include <sys/resource.h>
-#include <sys/syscall.h>
-#include <thread>
-#include <unistd.h>
-#include <unordered_map>
 #include <vector>
 
-namespace fs = std::filesystem;
+namespace {
 
-namespace config {
-    constexpr const char* LOG_DIR = "/data/adb/modules/task_optimizer/logs/";
-    constexpr const char* MAIN_LOG = "/data/adb/modules/task_optimizer/logs/main.log";
-    constexpr const char* ERROR_LOG = "/data/adb/modules/task_optimizer/logs/error.log";
+constexpr const char* kDefaultLogDir = "/data/adb/modules/task_optimizer/logs";
 
-    constexpr std::array<std::string_view, 8> HIGH_PRIO_TASKS = {
-        "servicemanag", "zygote", "system_server", "surfaceflinger",
-        "kblockd", "writeback", "Input", "composer"
-    };
+// /proc/<pid>/comm holds at most 15 characters (TASK_COMM_LEN - 1) for user
+// processes, and for kernel threads too on older kernels.
+constexpr size_t kMaxCommLength = 15;
 
-    constexpr std::array<std::string_view, 6> RT_TASKS = {
-        "kgsl_worker_thread", "crtc_commit", "crtc_event",
-        "pp_event", "fts_wq", "nvt_ts_work"
-    };
+enum class Cores { kPerformance, kEfficiency };
 
-    constexpr std::array<std::string_view, 2> LOW_PRIO_TASKS = {
-        "f2fs_gc", "wlan_logging_th"
-    };
+struct Policy {
+    const char* label;
+    std::initializer_list<std::string_view> tasks;
+    Cores cores;
+    int nice;         // Ignored when rt_priority is set.
+    int rt_priority;  // SCHED_FIFO priority, 0 to keep the current scheduler.
+    bool idle_io;
+};
 
-    constexpr int MAX_RETRIES = 3;
-    constexpr int RETRY_DELAY_MS = 50;
+// zygote is left out on purpose: apps are forked from it and would inherit its
+// nice value and affinity.
+const Policy kPolicies[] = {
+    {"high priority",
+     {"servicemanager", "system_server", "surfaceflinger", "composer", "kblockd", "writeback"},
+     Cores::kPerformance,
+     -10,
+     0,
+     false},
+    {"real-time",
+     {"kgsl_worker_thread", "crtc_commit", "crtc_event", "pp_event", "fts_wq", "nvt_ts_work"},
+     Cores::kPerformance,
+     0,
+     50,
+     false},
+    {"background", {"f2fs_gc", "wlan_logging_th"}, Cores::kEfficiency, 5, 0, true},
+};
+
+FILE* g_log = stderr;
+
+__attribute__((format(printf, 1, 2))) void Log(const char* format, ...) {
+    char timestamp[32] = "";
+    const time_t now = time(nullptr);
+    tm local{};
+    if (localtime_r(&now, &local) != nullptr) {
+        strftime(timestamp, sizeof(timestamp), "%Y-%m-%d %H:%M:%S", &local);
+    }
+    fprintf(g_log, "[%s] ", timestamp);
+    va_list args;
+    va_start(args, format);
+    vfprintf(g_log, format, args);
+    va_end(args);
+    fputc('\n', g_log);
 }
 
-// Thread-safe logger with rotation
-class Logger {
-private:
-    static inline std::mutex logMutex;
-    static constexpr size_t MAX_LOG_SIZE = 1024 * 1024; // 1MB
-
-    static void rotateLog(const char* logFile) {
-        try {
-            if (fs::file_size(logFile) > MAX_LOG_SIZE) {
-                fs::rename(logFile, std::string(logFile) + ".old");
-            }
-        } catch (...) {}
-    }
-
-public:
-    static void log(std::string_view message, bool isError = false) noexcept {
-        std::lock_guard<std::mutex> lock(logMutex);
-        try {
-            const char* logFile = isError ? config::ERROR_LOG : config::MAIN_LOG;
-            rotateLog(logFile);
-
-            std::ofstream file(logFile, std::ios::app);
-            if (file.is_open()) {
-                auto now = std::chrono::system_clock::now();
-                auto time = std::chrono::system_clock::to_time_t(now);
-                file << "[" << std::put_time(std::localtime(&time), "%Y-%m-%d %H:%M:%S")
-                     << "] " << message << '\n';
-            }
-        } catch (const std::exception& e) {
-            std::cerr << "Logger error: " << e.what() << '\n';
-        }
-    }
-};
-
-// Sanitizer for security
-class Sanitizer {
-public:
-    static std::string sanitizePID(std::string_view input) {
-        std::string result;
-        for (char c : input) {
-            if (std::isdigit(c)) result += c;
-        }
-        return result;
-    }
-
-    static bool isValidPID(pid_t pid) {
-        return pid > 0 && pid < 99999 &&
-               fs::exists("/proc/" + std::to_string(pid));
-    }
-
-    static bool isValidPattern(std::string_view pattern) {
-        // Prevent regex DoS and injection
-        return pattern.length() < 100 &&
-               pattern.find_first_of(";&|`$(){}[]<>") == std::string::npos;
-    }
-};
-
-// CPU topology detector
-class CPUTopology {
-private:
-    struct CoreInfo {
-        std::vector<int> perfCores;
-        std::vector<int> effCores;
-        int totalCores = 0;
-    };
-
-    static CoreInfo detectCores() {
-        CoreInfo info;
-        try {
-            for (int i = 0; i < 16; ++i) {
-                std::string freqPath = "/sys/devices/system/cpu/cpu" +
-                                      std::to_string(i) + "/cpufreq/cpuinfo_max_freq";
-                std::ifstream freqFile(freqPath);
-                if (!freqFile.is_open()) break;
-
-                int maxFreq;
-                freqFile >> maxFreq;
-                info.totalCores++;
-
-                // Cores > 2GHz are performance cores
-                if (maxFreq > 2000000) {
-                    info.perfCores.push_back(i);
-                } else {
-                    info.effCores.push_back(i);
-                }
-            }
-        } catch (...) {
-            Logger::log("Failed to detect CPU topology, using defaults", true);
-            info.perfCores = {4, 5, 6, 7};
-            info.effCores = {0, 1, 2, 3};
-            info.totalCores = 8;
-        }
-        return info;
-    }
-
-public:
-    static cpu_set_t getPerfMask() {
-        static CoreInfo info = detectCores();
-        cpu_set_t mask;
-        CPU_ZERO(&mask);
-        for (int core : info.perfCores) {
-            CPU_SET(core, &mask);
-        }
-        return mask;
-    }
-
-    static cpu_set_t getEffMask() {
-        static CoreInfo info = detectCores();
-        cpu_set_t mask;
-        CPU_ZERO(&mask);
-        for (int core : info.effCores) {
-            CPU_SET(core, &mask);
-        }
-        return mask;
-    }
-
-    static cpu_set_t getAllMask() {
-        static CoreInfo info = detectCores();
-        cpu_set_t mask;
-        CPU_ZERO(&mask);
-        for (int i = 0; i < info.totalCores; ++i) {
-            CPU_SET(i, &mask);
-        }
-        return mask;
-    }
-};
-
-// Direct syscall wrapper
-class SyscallOptimizer {
-private:
-    struct OpResult {
-        bool success;
-        std::string error;
-    };
-
-    static OpResult setAffinityDirect(pid_t tid, const cpu_set_t& mask) {
-        if (!Sanitizer::isValidPID(tid)) {
-            return {false, "Invalid TID"};
-        }
-
-        if (sched_setaffinity(tid, sizeof(cpu_set_t), &mask) == 0) {
-            return {true, ""};
-        }
-        return {false, "sched_setaffinity failed: " + std::string(strerror(errno))};
-    }
-
-    static OpResult setNiceDirect(pid_t tid, int value) {
-        if (!Sanitizer::isValidPID(tid)) {
-            return {false, "Invalid TID"};
-        }
-
-        errno = 0;
-        if (setpriority(PRIO_PROCESS, tid, value) == 0 || errno == 0) {
-            return {true, ""};
-        }
-        return {false, "setpriority failed: " + std::string(strerror(errno))};
-    }
-
-    static OpResult setRTDirect(pid_t tid, int priority) {
-        if (!Sanitizer::isValidPID(tid)) {
-            return {false, "Invalid TID"};
-        }
-
-        struct sched_param param;
-        param.sched_priority = priority;
-
-        if (sched_setscheduler(tid, SCHED_FIFO, &param) == 0) {
-            return {true, ""};
-        }
-        return {false, "sched_setscheduler failed: " + std::string(strerror(errno))};
-    }
-
-    static OpResult setIOPrioDirect(pid_t tid, int ioClass) {
-        if (!Sanitizer::isValidPID(tid)) {
-            return {false, "Invalid TID"};
-        }
-
-        // ioprio_set syscall
-        constexpr int IOPRIO_WHO_PROCESS = 1;
-        constexpr int IOPRIO_CLASS_SHIFT = 13;
-        int ioprio = (ioClass << IOPRIO_CLASS_SHIFT);
-
-        if (syscall(SYS_ioprio_set, IOPRIO_WHO_PROCESS, tid, ioprio) == 0) {
-            return {true, ""};
-        }
-        return {false, "ioprio_set failed: " + std::string(strerror(errno))};
-    }
-
-public:
-    static bool setAffinity(pid_t tid, const cpu_set_t& mask) {
-        for (int retry = 0; retry < config::MAX_RETRIES; ++retry) {
-            auto result = setAffinityDirect(tid, mask);
-            if (result.success) return true;
-
-            if (retry < config::MAX_RETRIES - 1) {
-                std::this_thread::sleep_for(
-                    std::chrono::milliseconds(config::RETRY_DELAY_MS)
-                );
-            }
-        }
-        return false;
-    }
-
-    static bool setNice(pid_t tid, int value) {
-        for (int retry = 0; retry < config::MAX_RETRIES; ++retry) {
-            auto result = setNiceDirect(tid, value);
-            if (result.success) return true;
-
-            if (retry < config::MAX_RETRIES - 1) {
-                std::this_thread::sleep_for(
-                    std::chrono::milliseconds(config::RETRY_DELAY_MS)
-                );
-            }
-        }
-        return false;
-    }
-
-    static bool setRT(pid_t tid, int priority) {
-        for (int retry = 0; retry < config::MAX_RETRIES; ++retry) {
-            auto result = setRTDirect(tid, priority);
-            if (result.success) return true;
-
-            if (retry < config::MAX_RETRIES - 1) {
-                std::this_thread::sleep_for(
-                    std::chrono::milliseconds(config::RETRY_DELAY_MS)
-                );
-            }
-        }
-        return false;
-    }
-
-    static bool setIOPrio(pid_t tid, int ioClass) {
-        for (int retry = 0; retry < config::MAX_RETRIES; ++retry) {
-            auto result = setIOPrioDirect(tid, ioClass);
-            if (result.success) return true;
-
-            if (retry < config::MAX_RETRIES - 1) {
-                std::this_thread::sleep_for(
-                    std::chrono::milliseconds(config::RETRY_DELAY_MS)
-                );
-            }
-        }
-        return false;
-    }
-};
-
-// Process utilities with TOCTOU protection
-class ProcessUtils {
-public:
-    static std::vector<pid_t> getProcessIDs(std::string_view pattern) {
-        if (!Sanitizer::isValidPattern(pattern)) {
-            Logger::log("Invalid pattern: " + std::string(pattern), true);
-            return {};
-        }
-
-        std::vector<pid_t> pids;
-        std::regex regex(std::string(pattern), std::regex_constants::optimize);
-
-        try {
-            std::error_code ec;
-            for (const auto& entry : fs::directory_iterator("/proc", ec)) {
-                if (ec || !entry.is_directory()) continue;
-
-                const auto filename = entry.path().filename().string();
-                if (!std::all_of(filename.begin(), filename.end(), ::isdigit)) continue;
-
-                pid_t pid = std::stoi(filename);
-                if (!Sanitizer::isValidPID(pid)) continue;
-
-                std::ifstream commFile(entry.path() / "comm");
-                std::string comm;
-                if (std::getline(commFile, comm) && std::regex_search(comm, regex)) {
-                    pids.push_back(pid);
-                }
-            }
-        } catch (const std::exception& e) {
-            Logger::log("Error in getProcessIDs: " + std::string(e.what()), true);
-        }
-
-        return pids;
-    }
-
-    static std::vector<pid_t> getThreadIDs(pid_t pid) {
-        if (!Sanitizer::isValidPID(pid)) return {};
-
-        std::vector<pid_t> tids;
-        const std::string taskDir = "/proc/" + std::to_string(pid) + "/task";
-
-        try {
-            std::error_code ec;
-            for (const auto& entry : fs::directory_iterator(taskDir, ec)) {
-                if (ec || !entry.is_directory()) continue;
-
-                const auto tidStr = entry.path().filename().string();
-                if (std::all_of(tidStr.begin(), tidStr.end(), ::isdigit)) {
-                    pid_t tid = std::stoi(tidStr);
-                    if (Sanitizer::isValidPID(tid)) {
-                        tids.push_back(tid);
-                    }
-                }
-            }
-        } catch (const std::exception& e) {
-            Logger::log("Error in getThreadIDs: " + std::string(e.what()), true);
-        }
-
-        return tids;
-    }
-};
-
-// Stats tracking
-class StatsTracker {
-private:
-    std::atomic<int> successCount{0};
-    std::atomic<int> failureCount{0};
-    std::atomic<int> totalOps{0};
-
-public:
-    void recordSuccess() { ++successCount; ++totalOps; }
-    void recordFailure() { ++failureCount; ++totalOps; }
-
-    void report() {
-        Logger::log("Operations: " + std::to_string(totalOps.load()) +
-                   " | Success: " + std::to_string(successCount.load()) +
-                   " | Failed: " + std::to_string(failureCount.load()));
-    }
-};
-
-// Main optimizer
-class TaskOptimizer {
-private:
-    StatsTracker stats;
-
-public:
-    void optimizePattern(std::string_view pattern,
-                        std::function<bool(pid_t)> optimizer,
-                        std::string_view opName) {
-        auto pids = ProcessUtils::getProcessIDs(pattern);
-        if (pids.empty()) {
-            Logger::log("No processes found for: " + std::string(pattern));
-            return;
-        }
-
-        for (pid_t pid : pids) {
-            auto tids = ProcessUtils::getThreadIDs(pid);
-            for (pid_t tid : tids) {
-                if (optimizer(tid)) {
-                    stats.recordSuccess();
-                } else {
-                    stats.recordFailure();
-                    Logger::log("Failed " + std::string(opName) +
-                               " for TID " + std::to_string(tid), true);
-                }
-            }
-        }
-    }
-
-    void reportStats() {
-        stats.report();
-    }
-};
-
-void optimizeSystem() {
-    Logger::log("=== Starting Advanced System Optimization ===");
-
-    TaskOptimizer optimizer;
-
-    // High priority system tasks
-    Logger::log("Optimizing high priority tasks...");
-    for (const auto& task : config::HIGH_PRIO_TASKS) {
-        optimizer.optimizePattern(task, [](pid_t tid) {
-            return SyscallOptimizer::setNice(tid, -10) &&
-                   SyscallOptimizer::setAffinity(tid, CPUTopology::getPerfMask());
-        }, "high_prio");
-    }
-
-    // Real-time tasks
-    Logger::log("Optimizing real-time tasks...");
-    for (const auto& task : config::RT_TASKS) {
-        optimizer.optimizePattern(task, [](pid_t tid) {
-            return SyscallOptimizer::setRT(tid, 50) &&
-                   SyscallOptimizer::setAffinity(tid, CPUTopology::getPerfMask());
-        }, "rt");
-    }
-
-    // Low priority tasks
-    Logger::log("Optimizing low priority tasks...");
-    for (const auto& task : config::LOW_PRIO_TASKS) {
-        optimizer.optimizePattern(task, [](pid_t tid) {
-            return SyscallOptimizer::setNice(tid, 5) &&
-                   SyscallOptimizer::setAffinity(tid, CPUTopology::getEffMask()) &&
-                   SyscallOptimizer::setIOPrio(tid, 3);
-        }, "low_prio");
-    }
-
-    optimizer.reportStats();
-    Logger::log("=== System Optimization Completed ===");
+// Starts a new log and keeps the previous run as main.log.old.
+bool OpenLog(const std::string& dir) {
+    if (mkdir(dir.c_str(), 0755) != 0 && errno != EEXIST) return false;
+    const std::string path = dir + "/main.log";
+    rename(path.c_str(), (path + ".old").c_str());
+    FILE* file = fopen(path.c_str(), "we");
+    if (file == nullptr) return false;
+    g_log = file;
+    return true;
 }
 
-int main() {
-    try {
-        std::error_code ec;
-        fs::create_directories(config::LOG_DIR, ec);
-        if (ec) {
-            std::cerr << "Failed to create log directory: " << ec.message() << '\n';
-            return 1;
-        }
-
-        optimizeSystem();
-        return 0;
-
-    } catch (const std::exception& e) {
-        Logger::log("Critical error: " + std::string(e.what()), true);
-        return 1;
-    } catch (...) {
-        Logger::log("Unknown critical error", true);
-        return 1;
+// Reads up to the first newline or NUL, which suits both comm and cmdline.
+std::string ReadFirstField(const std::string& path) {
+    char buffer[256] = "";
+    if (FILE* file = fopen(path.c_str(), "re")) {
+        const size_t length = fread(buffer, 1, sizeof(buffer) - 1, file);
+        buffer[length] = '\0';
+        fclose(file);
     }
+    buffer[strcspn(buffer, "\n")] = '\0';
+    return buffer;
+}
+
+// Lists the numeric entries of a /proc directory (PIDs or TIDs).
+std::vector<pid_t> ListIds(const std::string& path) {
+    std::vector<pid_t> ids;
+    DIR* dir = opendir(path.c_str());
+    if (dir == nullptr) return ids;
+    while (const dirent* entry = readdir(dir)) {
+        char* end = nullptr;
+        const long id = strtol(entry->d_name, &end, 10);
+        if (id > 0 && *end == '\0') ids.push_back(static_cast<pid_t>(id));
+    }
+    closedir(dir);
+    return ids;
+}
+
+struct Topology {
+    cpu_set_t performance;
+    cpu_set_t efficiency;
+    bool heterogeneous = false;
+};
+
+// Reads one value per core; empty if any core does not report it.
+std::vector<long> ReadPerCore(const char* attribute) {
+    std::vector<long> values;
+    const long count = std::min<long>(sysconf(_SC_NPROCESSORS_CONF), CPU_SETSIZE);
+    for (long cpu = 0; cpu < count; ++cpu) {
+        const long value = atol(
+            ReadFirstField("/sys/devices/system/cpu/cpu" + std::to_string(cpu) + "/" + attribute)
+                .c_str());
+        if (value <= 0) return {};
+        values.push_back(value);
+    }
+    return values;
+}
+
+// The slowest cluster is "efficiency" and everything above it "performance".
+// This is relative, so it holds however fast a SoC's little cores are.
+Topology DetectTopology() {
+    Topology topology;
+    CPU_ZERO(&topology.performance);
+    CPU_ZERO(&topology.efficiency);
+
+    for (const char* attribute : {"cpu_capacity", "cpufreq/cpuinfo_max_freq"}) {
+        const std::vector<long> values = ReadPerCore(attribute);
+        if (values.empty()) continue;
+        const auto [slowest, fastest] = std::minmax_element(values.begin(), values.end());
+        if (*slowest == *fastest) continue;
+
+        for (size_t cpu = 0; cpu < values.size(); ++cpu) {
+            CPU_SET(cpu, values[cpu] == *slowest ? &topology.efficiency : &topology.performance);
+        }
+        topology.heterogeneous = true;
+        Log("CPU clusters from %s: %d performance, %d efficiency", attribute,
+            CPU_COUNT(&topology.performance), CPU_COUNT(&topology.efficiency));
+        return topology;
+    }
+    Log("No distinct CPU clusters found, leaving affinity unchanged");
+    return topology;
+}
+
+struct Process {
+    pid_t pid;
+    std::string comm;
+    std::string executable;  // Base name, empty for kernel threads and apps.
+};
+
+std::vector<Process> ListProcesses() {
+    std::vector<Process> processes;
+    for (const pid_t pid : ListIds("/proc")) {
+        const std::string dir = "/proc/" + std::to_string(pid);
+        Process process{pid, ReadFirstField(dir + "/comm"), ""};
+        // Kernel workers move between queues, so tuning one affects unrelated work.
+        if (process.comm.empty() || process.comm.rfind("kworker/", 0) == 0) continue;
+        // Native daemons have a path here. Apps have a package name, which must
+        // not be matched against task names.
+        const std::string argv0 = ReadFirstField(dir + "/cmdline");
+        if (!argv0.empty() && argv0[0] == '/') {
+            process.executable = argv0.substr(argv0.rfind('/') + 1);
+        }
+        processes.push_back(std::move(process));
+    }
+    return processes;
+}
+
+bool Matches(const Process& process, std::string_view task) {
+    return process.comm.find(task.substr(0, kMaxCommLength)) != std::string::npos ||
+           process.executable.find(task) != std::string::npos;
+}
+
+struct Stats {
+    int applied = 0;
+    int skipped = 0;
+    int failed = 0;
+};
+
+void Record(Stats& stats, const char* operation, pid_t tid, bool success, bool may_skip = false) {
+    const int error = errno;
+    if (success) {
+        ++stats.applied;
+    } else if (error == ESRCH || may_skip) {
+        ++stats.skipped;
+    } else {
+        ++stats.failed;
+        Log("  %s failed for TID %d: %s", operation, tid, strerror(error));
+    }
+}
+
+void Apply(const Policy& policy, const Topology& topology, pid_t tid, Stats& stats) {
+    if (policy.rt_priority > 0) {
+        sched_param param{};
+        param.sched_priority = policy.rt_priority;
+        Record(stats, "sched_setscheduler", tid, sched_setscheduler(tid, SCHED_FIFO, &param) == 0);
+    } else {
+        Record(stats, "setpriority", tid, setpriority(PRIO_PROCESS, tid, policy.nice) == 0);
+    }
+
+    if (topology.heterogeneous) {
+        const cpu_set_t& mask =
+            policy.cores == Cores::kPerformance ? topology.performance : topology.efficiency;
+        const bool success = sched_setaffinity(tid, sizeof(mask), &mask) == 0;
+        // The mask is never empty, so EINVAL means the kernel or a cpuset pins this task.
+        Record(stats, "sched_setaffinity", tid, success, errno == EINVAL);
+    }
+
+    if (policy.idle_io) {
+        constexpr int kWhoProcess = 1;
+        constexpr int kIdleClass = 3 << 13;
+        Record(stats, "ioprio_set", tid,
+               syscall(SYS_ioprio_set, kWhoProcess, tid, kIdleClass) == 0);
+    }
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    const std::string log_dir = argc > 1 ? argv[1] : kDefaultLogDir;
+    if (!OpenLog(log_dir)) {
+        fprintf(stderr, "Cannot write logs to %s: %s\n", log_dir.c_str(), strerror(errno));
+    }
+
+    Log("Core Task Optimizer started");
+    const Topology topology = DetectTopology();
+    const std::vector<Process> processes = ListProcesses();
+    Stats stats;
+
+    for (const Policy& policy : kPolicies) {
+        Log("Applying %s policy", policy.label);
+        for (const std::string_view task : policy.tasks) {
+            int matches = 0;
+            for (const Process& process : processes) {
+                if (!Matches(process, task)) continue;
+                ++matches;
+                const auto tids = ListIds("/proc/" + std::to_string(process.pid) + "/task");
+                Log("  %.*s: PID %d (%s), %zu threads", static_cast<int>(task.size()), task.data(),
+                    process.pid, process.comm.c_str(), tids.size());
+                for (const pid_t tid : tids) Apply(policy, topology, tid, stats);
+            }
+            if (matches == 0) {
+                Log("  %.*s: not running", static_cast<int>(task.size()), task.data());
+            }
+        }
+    }
+
+    Log("Done: %d applied, %d skipped, %d failed", stats.applied, stats.skipped, stats.failed);
+    return stats.applied > 0 ? 0 : 1;
 }
