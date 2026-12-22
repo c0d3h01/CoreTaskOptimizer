@@ -5,10 +5,12 @@
 //! | `services.rs`         | Drawing and touch input run before other work     |
 //! | `foreground.rs`       | Game and render threads stay on the fast cores    |
 //! | `background_cores.rs` | Background work stays on the efficient cores      |
+//! | `cpu_boost.rs`        | The CPU speeds up sooner for the app you're using |
 //!
 //! To add one: implement [`Tweak`], then list it in [`enabled`] and `config.rs`.
 
 mod background_cores;
+mod cpu_boost;
 mod foreground;
 mod services;
 
@@ -57,6 +59,9 @@ pub fn enabled(config: &Config) -> Vec<Box<dyn Tweak>> {
     }
     if config.background_cores {
         tweaks.push(Box::new(background_cores::BackgroundCores::default()));
+    }
+    if config.cpu_boost {
+        tweaks.push(Box::new(cpu_boost::CpuBoost::default()));
     }
     tweaks
 }
