@@ -1,5 +1,10 @@
 //! Core Task Optimizer: a root daemon that tunes how Android schedules work.
 
+#![allow(dead_code)] // Until every module is in use.
+
+mod config;
+mod log;
+
 use std::process::ExitCode;
 
 const USAGE: &str = "\
