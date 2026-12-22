@@ -1,7 +1,7 @@
 id=task_optimizer
-name=Task_Optimizer
+name=Core Task Optimizer
 version=2.1.3
 versionCode=201530
 author=c0d3h01 @ github
-description=Enhances system performance by prioritizing critical tasks on high-performance.
-updateJson=https://raw.githubusercontent.com/c0d3h01/TaskCoreOptimizer/refs/heads/main/update.json
+description=Gives key system tasks better CPU priority and core placement, once at boot.
+updateJson=https://raw.githubusercontent.com/c0d3h01/CoreTaskOptimizer/refs/heads/main/update.json

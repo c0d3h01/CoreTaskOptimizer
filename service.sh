@@ -1,17 +1,12 @@
 #!/system/bin/sh
+# Runs in the background at boot (late_start service).
 
-# Module root dir
-MODDIR="${0%/*}"
+MODDIR=${0%/*}
 
-wait_until_login() {
-  until [ "$(getprop sys.boot_completed)" -eq 1 ]; do
-    sleep 1
-  done
-}
-wait_until_login
+until [ "$(getprop sys.boot_completed)" = 1 ]; do
+  sleep 1
+done
+# Let vendor services finish starting.
 sleep 30
 
-mkdir -p "$MODPATH/logs" &&
-"$MODDIR/bin/task_optimizer" 2>/dev/null
-
-exit 0
+exec "$MODDIR/task_optimizer" "$MODDIR/logs"
