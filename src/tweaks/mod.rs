@@ -1,0 +1,42 @@
+//! What gets tuned. Each file is one idea and starts with how it works.
+//!
+//! To add one: implement [`Tweak`], then list it in [`enabled`] and `config.rs`.
+
+use crate::config::{Config, Mode};
+use crate::cpu::Topology;
+use crate::process::Process;
+
+/// What a tweak can base its decisions on.
+pub struct Context<'a> {
+    pub topology: &'a Topology,
+    /// The profile in effect; `Battery` while the phone is hot or nearly empty.
+    pub mode: Mode,
+    pub screen_on: bool,
+    /// True at the start, after a mode change, and about once a minute.
+    pub full_scan: bool,
+    /// Every process, but only during a full scan. Listing them is the most
+    /// expensive thing the daemon does.
+    pub processes: &'a [Process],
+}
+
+pub trait Tweak {
+    fn name(&self) -> &'static str;
+
+    /// Brings the system in line with `context`. Called every round.
+    fn update(&mut self, context: &Context);
+
+    /// Restores everything this tweak changed.
+    fn revert(&mut self);
+
+    /// One line for `task_optimizer status`.
+    fn status(&self) -> String;
+
+    /// Whether to run every few seconds instead of a few times a minute.
+    fn needs_frequent_updates(&self, _context: &Context) -> bool {
+        false
+    }
+}
+
+pub fn enabled(_config: &Config) -> Vec<Box<dyn Tweak>> {
+    Vec::new()
+}
