@@ -3,6 +3,7 @@
 #![allow(dead_code)] // Until every module is in use.
 
 mod config;
+mod cpu;
 mod log;
 
 use std::process::ExitCode;
