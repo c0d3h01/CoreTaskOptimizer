@@ -8,8 +8,6 @@
 //! - `sched.rs`  per-thread changes, `tunables.rs` changes to kernel files.
 //!   Both remember the original value so that everything can be restored.
 
-#![allow(dead_code)] // Until every module is in use.
-
 mod config;
 mod control;
 mod cpu;
