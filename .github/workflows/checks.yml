@@ -17,8 +17,17 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Lint scripts
+      - name: Install the Rust toolchain
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy,rustfmt
+          rustup target add --toolchain stable aarch64-linux-android armv7-linux-androideabi i686-linux-android x86_64-linux-android
+
+      - name: Lint
         run: ./build.sh lint
+
+      # Android and Linux share the kernel interfaces that the unit tests use.
+      - name: Test
+        run: cargo test --locked
 
       - name: Build and package
         run: ANDROID_NDK="$ANDROID_NDK_LATEST_HOME" ./build.sh package
