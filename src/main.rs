@@ -6,6 +6,7 @@ mod config;
 mod cpu;
 mod log;
 mod process;
+mod sched;
 
 use std::process::ExitCode;
 
