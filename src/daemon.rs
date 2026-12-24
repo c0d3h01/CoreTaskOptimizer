@@ -151,21 +151,22 @@ impl Daemon {
             text += &format!("{:<17} {}\n", tweak.name(), tweak.status());
         }
         // Written elsewhere first, so that a reader never sees half of it.
-        let partial = format!("{}.new", control::STATUS_FILE);
+        let partial = config::data_file("status.new");
         if fs::write(&partial, text).is_ok() {
-            let _ = fs::rename(partial, control::STATUS_FILE);
+            let _ = fs::rename(partial, control::status_file());
         }
     }
 }
 
 fn lock() -> Result<File, String> {
+    let path = control::pid_file();
     let mut file = OpenOptions::new()
         .create(true)
         .truncate(false)
         .read(true)
         .write(true)
-        .open(control::PID_FILE)
-        .map_err(|error| format!("cannot open {}: {error}", control::PID_FILE))?;
+        .open(&path)
+        .map_err(|error| format!("cannot open {}: {error}", path.display()))?;
     if !control::try_lock(&file) {
         return Err("the daemon is already running".to_string());
     }
