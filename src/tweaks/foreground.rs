@@ -46,14 +46,13 @@ const ROUNDS_BETWEEN_RECHECKS: u32 = 5;
 #[derive(Default)]
 struct App {
     seen: HashSet<pid_t>,
-    changed: Vec<pid_t>,
+    threads: Threads,
     rounds: u32,
 }
 
 #[derive(Default)]
 pub struct Foreground {
     apps: HashMap<pid_t, App>,
-    threads: Threads,
     mode: Option<Mode>,
 }
 
@@ -103,8 +102,8 @@ impl Tweak for Foreground {
 
         let left: Vec<pid_t> =
             self.apps.keys().filter(|pid| !on_screen.contains(pid)).copied().collect();
-        for id in left.iter().filter_map(|pid| self.apps.remove(pid)).flat_map(|app| app.changed) {
-            self.threads.revert(id);
+        for mut app in left.iter().filter_map(|pid| self.apps.remove(pid)) {
+            app.threads.revert_all();
         }
 
         let change = Change { cores: Some(cores), ..Change::default() };
@@ -119,24 +118,25 @@ impl Tweak for Foreground {
                 app.seen.clear();
             }
             for id in process::thread_ids(pid) {
-                if !app.seen.insert(id) || app.changed.contains(&id) {
+                if !app.seen.insert(id) {
                     continue;
                 }
                 if let Some(thread) = Thread::read(id).filter(|t| wanted(pid, t, context.mode)) {
-                    self.threads.apply(&thread, change);
-                    app.changed.push(id);
+                    app.threads.apply(&thread, change);
                 }
             }
         }
     }
 
     fn revert(&mut self) {
-        self.apps.clear();
-        self.threads.revert_all();
+        for (_, mut app) in self.apps.drain() {
+            app.threads.revert_all();
+        }
     }
 
     fn status(&self) -> String {
-        format!("{} app threads on the fast cores", self.threads.len())
+        let count: usize = self.apps.values().map(|app| app.threads.len()).sum();
+        format!("{count} app threads on the fast cores")
     }
 }
 

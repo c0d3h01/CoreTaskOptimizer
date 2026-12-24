@@ -120,7 +120,7 @@ impl Threads {
         self.records.insert(id, record);
     }
 
-    pub fn revert(&mut self, id: pid_t) {
+    fn revert(&mut self, id: pid_t) {
         let Some(record) = self.records.remove(&id) else {
             return;
         };
