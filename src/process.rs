@@ -40,10 +40,12 @@ pub struct Thread {
 
 impl Thread {
     pub fn read(id: pid_t) -> Option<Self> {
-        Self::parse(id, &fs::read_to_string(format!("/proc/{id}/stat")).ok()?)
+        // `/proc/<id>/stat` has the same fields, but the kernel adds up the CPU time
+        // of every thread in the process for it, even when `id` is a single thread.
+        Self::parse(id, &fs::read_to_string(format!("/proc/{id}/task/{id}/stat")).ok()?)
     }
 
-    /// Parses `/proc/<id>/stat`; proc(5) describes the fields.
+    /// Parses a `stat` file; proc(5) describes the fields.
     fn parse(id: pid_t, stat: &str) -> Option<Self> {
         // The name is in parentheses and can itself contain any character.
         let (start, end) = (stat.find('(')?, stat.rfind(')')?);
