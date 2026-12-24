@@ -28,11 +28,17 @@ struct Record {
     /// Original values of what was really changed.
     nice: Option<i32>,
     policy: Option<c_int>,
-    affinity: Option<CpuSet>,
     io_priority: Option<c_int>,
+    /// Whether we restricted the cores. Only threads that could use all are.
+    restricted: bool,
 }
 
 impl Record {
+    /// Whether `id` is still the thread we changed, because IDs are reused.
+    fn is_alive(&self, id: pid_t) -> bool {
+        Thread::read(id).is_some_and(|thread| thread.start_time == self.start_time)
+    }
+
     /// Sets the requested nice value unless the thread's own is at least as strong.
     fn adjust_nice(&mut self, thread: &Thread) {
         // Real-time threads ignore nice.
@@ -65,21 +71,18 @@ impl Threads {
     /// Failures are skipped: threads exit at any time, and the kernel pins some
     /// of its own to fixed cores.
     pub fn apply(&mut self, thread: &Thread, change: Change) {
-        if let Some(record) = self.records.get_mut(&thread.id) {
-            if record.start_time == thread.start_time {
-                if record.requested == change {
-                    record.adjust_nice(thread);
-                    return;
-                }
+        let known = self.records.get_mut(&thread.id);
+        match known.filter(|record| record.start_time == thread.start_time) {
+            Some(record) if record.requested == change => record.adjust_nice(thread),
+            Some(_) => {
                 self.revert(thread.id);
                 // Compare with the restored settings, not the changed ones.
                 if let Some(restored) = Thread::read(thread.id) {
                     self.apply_new(&restored, change);
                 }
-                return;
             }
+            None => self.apply_new(thread, change),
         }
-        self.apply_new(thread, change);
     }
 
     fn apply_new(&mut self, thread: &Thread, change: Change) {
@@ -89,8 +92,8 @@ impl Threads {
             requested: change,
             nice: None,
             policy: None,
-            affinity: None,
             io_priority: None,
+            restricted: false,
         };
 
         record.adjust_nice(thread);
@@ -103,11 +106,8 @@ impl Threads {
         if let Some(cores) = change.cores {
             // A thread that is already restricted chose its cores for a reason.
             let current = affinity(id).ok();
-            let online = cpu::online();
-            if let (Some(current), Some(online)) = (current, online) {
-                if current.contains(online) && set_affinity(id, cores).is_ok() {
-                    record.affinity = Some(current);
-                }
+            if let (Some(current), Some(online)) = (current, cpu::online()) {
+                record.restricted = current.contains(online) && set_affinity(id, cores).is_ok();
             }
         }
         if change.idle_io {
@@ -124,8 +124,7 @@ impl Threads {
         let Some(record) = self.records.remove(&id) else {
             return;
         };
-        // The ID may belong to a new thread by now.
-        if Thread::read(id).map(|thread| thread.start_time) != Some(record.start_time) {
+        if !record.is_alive(id) {
             return;
         }
         if let Some(policy) = record.policy {
@@ -134,7 +133,7 @@ impl Threads {
         if let Some(nice) = record.nice {
             let _ = set_nice(id, nice);
         }
-        if record.affinity.is_some() {
+        if record.restricted {
             // It could use every core before. Cores that were offline then count too.
             let _ = set_affinity(id, CpuSet(u64::MAX));
         }
@@ -151,9 +150,7 @@ impl Threads {
 
     /// Forgets threads that no longer exist.
     pub fn remove_exited(&mut self) {
-        self.records.retain(|&id, record| {
-            Thread::read(id).is_some_and(|thread| thread.start_time == record.start_time)
-        });
+        self.records.retain(|&id, record| record.is_alive(id));
     }
 }
 
