@@ -35,7 +35,7 @@ impl Tweak for BackgroundCores {
     }
 
     fn update(&mut self, context: &Context) {
-        let Some(clusters) = context.clusters.filter(|_| context.full_scan) else {
+        let Some(clusters) = context.clusters else {
             return;
         };
         for path in FILES {

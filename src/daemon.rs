@@ -13,7 +13,7 @@ use crate::config::{self, Config, Mode, DATA_DIR};
 use crate::cpu::Clusters;
 use crate::device::Device;
 use crate::tweaks::{self, Context, Tweak};
-use crate::{control, log, process, sched};
+use crate::{control, log, sched};
 
 /// How often to follow the foreground app while the screen is on.
 const ACTIVE_INTERVAL: Duration = Duration::from_secs(3);
@@ -92,7 +92,8 @@ impl Daemon {
         }
         let screen_on = self.device.screen_on();
         let mode = self.device.mode(&self.config);
-        if self.mode != Some(mode) {
+        let mode_changed = self.mode.replace(mode) != Some(mode);
+        if mode_changed {
             match self.device.pause() {
                 Some(reason) => log!("Mode: {mode:?}, boosts paused ({reason:?})"),
                 None => log!("Mode: {mode:?}"),
@@ -100,19 +101,18 @@ impl Daemon {
         }
 
         let interval = if screen_on { FULL_SCAN } else { FULL_SCAN_SCREEN_OFF };
-        let full_scan = self.mode != Some(mode)
-            || self.last_full_scan.is_none_or(|last| last.elapsed() >= interval);
-        let processes = if full_scan { process::list() } else { Vec::new() };
+        let full_scan =
+            mode_changed || self.last_full_scan.is_none_or(|last| last.elapsed() >= interval);
         if full_scan {
             self.last_full_scan = Some(Instant::now());
         }
-        self.mode = Some(mode);
 
-        let context =
-            Context { clusters: self.clusters, mode, screen_on, full_scan, processes: &processes };
+        let context = Context { clusters: self.clusters, mode, screen_on };
         let mut follow_apps = false;
         for tweak in &mut self.tweaks {
-            tweak.update(&context);
+            if full_scan || tweak.runs_every_round() {
+                tweak.update(&context);
+            }
             follow_apps |= tweak.needs_frequent_updates(&context);
         }
         if follow_apps {

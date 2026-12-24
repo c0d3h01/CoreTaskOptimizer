@@ -78,6 +78,11 @@ impl Tweak for Foreground {
         "foreground"
     }
 
+    // Also when nothing is needed, to let go of threads soon after the screen turns off.
+    fn runs_every_round(&self) -> bool {
+        true
+    }
+
     fn needs_frequent_updates(&self, context: &Context) -> bool {
         is_useful(context)
     }

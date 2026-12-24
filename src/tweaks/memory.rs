@@ -44,10 +44,7 @@ impl Tweak for Memory {
         "memory"
     }
 
-    fn update(&mut self, context: &Context) {
-        if !context.full_scan {
-            return;
-        }
+    fn update(&mut self, _context: &Context) {
         if read("/proc/swaps").is_some_and(|swaps| only_zram(&swaps)) {
             if self.number(SWAPPINESS).is_some_and(|value| value < 100) {
                 self.tunables.set(SWAPPINESS, "100");

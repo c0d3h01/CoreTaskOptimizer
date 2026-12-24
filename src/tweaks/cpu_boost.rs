@@ -53,9 +53,6 @@ impl Tweak for CpuBoost {
     }
 
     fn update(&mut self, context: &Context) {
-        if !context.full_scan {
-            return;
-        }
         let (minimum, background_maximum) = match context.mode {
             Mode::Battery => (None, Some(40)),
             Mode::Balanced => (Some(10), Some(60)),
