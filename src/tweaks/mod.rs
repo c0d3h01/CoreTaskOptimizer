@@ -17,12 +17,13 @@ mod memory;
 mod services;
 
 use crate::config::{Config, Mode};
-use crate::cpu::Topology;
+use crate::cpu::Clusters;
 use crate::process::Process;
 
 /// What a tweak can base its decisions on.
 pub struct Context<'a> {
-    pub topology: &'a Topology,
+    /// `None` when all cores are about equally fast.
+    pub clusters: Option<Clusters>,
     /// The profile in effect; `Battery` while the phone is hot or nearly empty.
     pub mode: Mode,
     pub screen_on: bool,

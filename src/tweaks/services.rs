@@ -78,7 +78,7 @@ pub struct Services {
 }
 
 fn change_for(kind: Kind, context: &Context) -> Change {
-    let clusters = context.topology.clusters;
+    let clusters = context.clusters;
     // Staying on the fast cores costs battery, so only on request.
     let fast =
         clusters.filter(|_| context.mode == Mode::Performance).map(|cores| cores.performance);

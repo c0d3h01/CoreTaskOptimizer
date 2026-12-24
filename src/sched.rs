@@ -5,7 +5,7 @@ use std::io;
 
 use libc::{c_int, c_long, pid_t};
 
-use crate::cpu::CpuSet;
+use crate::cpu::{self, CpuSet};
 use crate::process::Thread;
 
 /// What to change about a thread. Nothing is changed by default.
@@ -103,7 +103,7 @@ impl Threads {
         if let Some(cores) = change.cores {
             // A thread that is already restricted chose its cores for a reason.
             let current = affinity(id).ok();
-            let online = CpuSet::read("/sys/devices/system/cpu/online");
+            let online = cpu::online();
             if let (Some(current), Some(online)) = (current, online) {
                 if current.contains(online) && set_affinity(id, cores).is_ok() {
                     record.affinity = Some(current);

@@ -70,7 +70,7 @@ fn wanted(pid: pid_t, thread: &Thread, mode: Mode) -> bool {
 }
 
 fn is_useful(context: &Context) -> bool {
-    context.screen_on && context.mode != Mode::Battery && context.topology.clusters.is_some()
+    context.screen_on && context.mode != Mode::Battery && context.clusters.is_some()
 }
 
 impl Tweak for Foreground {
@@ -83,7 +83,7 @@ impl Tweak for Foreground {
     }
 
     fn update(&mut self, context: &Context) {
-        let cores = match context.topology.clusters {
+        let cores = match context.clusters {
             Some(clusters) if is_useful(context) => clusters.performance,
             _ => return self.revert(),
         };

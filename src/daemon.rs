@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use crate::config::{self, Config, Mode, DATA_DIR};
-use crate::cpu::Topology;
+use crate::cpu::Clusters;
 use crate::device::Device;
 use crate::tweaks::{self, Context, Tweak};
 use crate::{control, log, process, sched};
@@ -28,17 +28,17 @@ pub fn run(module_dir: PathBuf) -> Result<(), String> {
     let _lock = lock()?;
     let signals = Signals::new().map_err(|error| format!("cannot handle signals: {error}"))?;
 
-    let topology = Topology::detect();
+    let clusters = Clusters::detect();
     log!("Started version {}", env!("CARGO_PKG_VERSION"));
-    match topology.clusters {
+    match clusters {
         Some(cores) => {
             log!("Efficiency cores: {}, performance cores: {}", cores.efficiency, cores.performance)
         }
         None => log!("All cores are about equal, so core placement stays off"),
     }
-    stay_in_background(&topology);
+    stay_in_background(clusters);
 
-    let mut daemon = Daemon::new(topology);
+    let mut daemon = Daemon::new(clusters);
     let reason = loop {
         if module_is_off(&module_dir) {
             break "module disabled or removed";
@@ -62,7 +62,7 @@ fn module_is_off(module_dir: &Path) -> bool {
 }
 
 struct Daemon {
-    topology: Topology,
+    clusters: Option<Clusters>,
     device: Device,
     config: Config,
     config_modified: Option<std::time::SystemTime>,
@@ -72,10 +72,10 @@ struct Daemon {
 }
 
 impl Daemon {
-    fn new(topology: Topology) -> Self {
+    fn new(clusters: Option<Clusters>) -> Self {
         let config = config::load();
         Self {
-            topology,
+            clusters,
             device: Device::detect(),
             config_modified: config::modified(),
             tweaks: tweaks::enabled(&config),
@@ -109,7 +109,7 @@ impl Daemon {
         self.mode = Some(mode);
 
         let context =
-            Context { topology: &self.topology, mode, screen_on, full_scan, processes: &processes };
+            Context { clusters: self.clusters, mode, screen_on, full_scan, processes: &processes };
         let mut follow_apps = false;
         for tweak in &mut self.tweaks {
             tweak.update(&context);
@@ -176,7 +176,7 @@ fn lock() -> Result<File, String> {
 }
 
 /// Keeps the daemon itself out of the way.
-fn stay_in_background(topology: &Topology) {
+fn stay_in_background(clusters: Option<Clusters>) {
     // SAFETY: plain values only.
     unsafe {
         // Let the kernel combine our wake-ups with others within half a second.
@@ -185,7 +185,7 @@ fn stay_in_background(topology: &Topology) {
         libc::setsid();
     }
     let _ = sched::set_nice(0, 10);
-    if let Some(cores) = topology.clusters {
+    if let Some(cores) = clusters {
         let _ = sched::set_affinity(0, cores.efficiency);
     }
 }

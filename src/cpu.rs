@@ -2,6 +2,8 @@
 
 use std::fs;
 
+use crate::tunables::read;
+
 const CPU_DIR: &str = "/sys/devices/system/cpu";
 
 /// A set of cores, stored as one bit per core. Android devices have far fewer than 64.
@@ -25,10 +27,6 @@ impl CpuSet {
         Some(Self(bits))
     }
 
-    pub fn read(path: &str) -> Option<Self> {
-        Self::parse(&fs::read_to_string(path).ok()?)
-    }
-
     pub fn intersect(self, other: Self) -> Self {
         Self(self.0 & other.0)
     }
@@ -39,10 +37,6 @@ impl CpuSet {
 
     pub fn len(self) -> u32 {
         self.0.count_ones()
-    }
-
-    pub fn is_empty(self) -> bool {
-        self.0 == 0
     }
 
     fn cpus(self) -> impl Iterator<Item = u32> {
@@ -58,11 +52,9 @@ impl std::fmt::Display for CpuSet {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Topology {
-    pub all: CpuSet,
-    /// `None` when all cores are about equally fast.
-    pub clusters: Option<Clusters>,
+/// The cores that are running right now.
+pub fn online() -> Option<CpuSet> {
+    CpuSet::parse(&read(&format!("{CPU_DIR}/online"))?)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -71,19 +63,19 @@ pub struct Clusters {
     pub performance: CpuSet,
 }
 
-impl Topology {
-    pub fn detect() -> Self {
-        let all = CpuSet::read(&format!("{CPU_DIR}/possible")).unwrap_or_default();
+impl Clusters {
+    /// `None` when all cores are about equally fast.
+    pub fn detect() -> Option<Self> {
+        let all = read(&format!("{CPU_DIR}/possible")).and_then(|list| CpuSet::parse(&list));
         // The scheduler's own rating is best; older kernels only have frequencies.
-        let clusters = split(&capacities(all)).or_else(|| split(&max_frequencies()));
-        Self { all, clusters }
+        split(&capacities(all.unwrap_or_default())).or_else(|| split(&max_frequencies()))
     }
 }
 
 type Speeds = Vec<(CpuSet, u64)>;
 
 fn read_number(path: &str) -> Option<u64> {
-    fs::read_to_string(path).ok()?.trim().parse().ok()
+    read(path)?.parse().ok()
 }
 
 fn capacities(all: CpuSet) -> Speeds {
