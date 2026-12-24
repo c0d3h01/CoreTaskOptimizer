@@ -57,14 +57,11 @@ pub struct Foreground {
 }
 
 fn wanted(pid: pid_t, thread: &Thread, mode: Mode) -> bool {
+    let game = GAME_THREADS.iter().any(|name| process::starts_with(&thread.name, name));
     match mode {
         Mode::Battery => false,
-        Mode::Balanced => GAME_THREADS.iter().any(|name| thread.name.starts_with(name)),
-        Mode::Performance => {
-            thread.id == pid
-                || thread.name.starts_with("RenderThread")
-                || GAME_THREADS.iter().any(|name| thread.name.starts_with(name))
-        }
+        Mode::Balanced => game,
+        Mode::Performance => game || thread.id == pid || thread.name.starts_with("RenderThread"),
     }
 }
 
