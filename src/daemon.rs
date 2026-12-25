@@ -1,21 +1,23 @@
 //! The event loop: decides when tweaks run and makes sure they are undone.
 //!
-//! Each round is short and the daemon sleeps in between. It holds no wakelock,
-//! so it does not run while the phone is in deep sleep.
+//! Each round is short and the daemon sleeps in between, until the time is up or
+//! `events.rs` reports a change. It holds no wakelock, so it does not run while
+//! the phone is in deep sleep.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use crate::config::{self, Config, Mode, DATA_DIR};
 use crate::cpu::{Clusters, Online};
 use crate::device::Device;
+use crate::events::Events;
 use crate::tweaks::{self, Context, Tweak};
 use crate::{control, log, sched};
 
-/// How often to follow the foreground app while the screen is on.
+/// How often to look for new threads of the app on screen, and for a change of app
+/// or screen that `events.rs` missed.
 const ACTIVE_INTERVAL: Duration = Duration::from_secs(3);
 const IDLE_INTERVAL: Duration = Duration::from_secs(15);
 /// How often to look for restarted services and overwritten settings.
@@ -26,7 +28,7 @@ pub fn run(module_dir: PathBuf) -> Result<(), String> {
     fs::create_dir_all(DATA_DIR).map_err(|error| format!("cannot create {DATA_DIR}: {error}"))?;
     // Held until the process ends, so that only one daemon can run.
     let _lock = lock()?;
-    let signals = Signals::new().map_err(|error| format!("cannot handle signals: {error}"))?;
+    let mut events = Events::new().map_err(|error| format!("cannot handle signals: {error}"))?;
 
     let clusters = Clusters::detect();
     log!("Started version {}", env!("CARGO_PKG_VERSION"));
@@ -39,12 +41,15 @@ pub fn run(module_dir: PathBuf) -> Result<(), String> {
     stay_in_background(clusters);
 
     let mut daemon = Daemon::new(clusters);
+    for path in daemon.device.backlight().into_iter().chain([tweaks::TOP_APP]) {
+        events.watch(path);
+    }
     let reason = loop {
         if module_is_off(&module_dir) {
             break "module disabled or removed";
         }
-        let interval = daemon.round();
-        match signals.wait(interval) {
+        let (interval, follow_apps) = daemon.round();
+        match events.wait(interval, follow_apps) {
             Some(libc::SIGHUP) => daemon.reload(),
             Some(libc::SIGUSR1) => daemon.write_status(),
             Some(_) => break "asked to stop",
@@ -85,8 +90,9 @@ impl Daemon {
         }
     }
 
-    /// Runs the tweaks that are due and returns how long to sleep.
-    fn round(&mut self) -> Duration {
+    /// Runs the tweaks that are due. Returns how long to sleep, and whether a change
+    /// of app or screen should end the sleep.
+    fn round(&mut self) -> (Duration, bool) {
         if config::modified() != self.config_modified {
             self.reload();
         }
@@ -114,13 +120,10 @@ impl Daemon {
             if full_scan || tweak.runs_every_round() {
                 tweak.update(&context);
             }
-            follow_apps |= tweak.needs_frequent_updates(&context);
+            follow_apps |= tweak.follows_apps(&context);
         }
-        if follow_apps {
-            ACTIVE_INTERVAL
-        } else {
-            IDLE_INTERVAL
-        }
+        let interval = if follow_apps && screen_on { ACTIVE_INTERVAL } else { IDLE_INTERVAL };
+        (interval, follow_apps)
     }
 
     fn reload(&mut self) {
@@ -188,43 +191,5 @@ fn stay_in_background(clusters: Option<Clusters>) {
     let _ = sched::set_nice(0, 10);
     if let Some(cores) = clusters {
         let _ = sched::set_affinity(0, cores.efficiency);
-    }
-}
-
-/// Receives signals as data, so that they can never interrupt a change halfway.
-struct Signals(OwnedFd);
-
-impl Signals {
-    fn new() -> std::io::Result<Self> {
-        // SAFETY: the set is initialized by sigemptyset before use, and the new
-        // descriptor is owned by nothing else.
-        unsafe {
-            let mut set: libc::sigset_t = std::mem::zeroed();
-            libc::sigemptyset(&mut set);
-            for signal in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP, libc::SIGUSR1] {
-                libc::sigaddset(&mut set, signal);
-            }
-            libc::sigprocmask(libc::SIG_BLOCK, &set, std::ptr::null_mut());
-            let fd = libc::signalfd(-1, &set, libc::SFD_CLOEXEC | libc::SFD_NONBLOCK);
-            if fd < 0 {
-                return Err(std::io::Error::last_os_error());
-            }
-            Ok(Self(OwnedFd::from_raw_fd(fd)))
-        }
-    }
-
-    /// Sleeps until a signal arrives or the time is up.
-    fn wait(&self, timeout: Duration) -> Option<i32> {
-        let mut poll = libc::pollfd { fd: self.0.as_raw_fd(), events: libc::POLLIN, revents: 0 };
-        // SAFETY: both structs are valid for the sizes given.
-        unsafe {
-            if libc::poll(&mut poll, 1, timeout.as_millis() as i32) <= 0 {
-                return None;
-            }
-            let mut info: libc::signalfd_siginfo = std::mem::zeroed();
-            let size = size_of::<libc::signalfd_siginfo>();
-            let read = libc::read(poll.fd, (&raw mut info).cast(), size);
-            (read == size as isize).then_some(info.ssi_signo as i32)
-        }
     }
 }

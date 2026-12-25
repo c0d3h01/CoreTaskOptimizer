@@ -43,6 +43,11 @@ impl Device {
         self.backlight.as_deref().and_then(read).is_none_or(|brightness| brightness != "0")
     }
 
+    /// The file that holds the brightness of the screen.
+    pub fn backlight(&self) -> Option<&str> {
+        self.backlight.as_deref()
+    }
+
     pub fn knows_screen(&self) -> bool {
         self.backlight.is_some()
     }

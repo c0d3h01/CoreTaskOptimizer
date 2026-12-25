@@ -4,7 +4,7 @@
 //! on recent load. A game thread that rests between frames looks less busy than
 //! it is, gets moved to a small core, and misses the next frame. Android lists
 //! the processes of the app on screen in a "top-app" group. We read that list
-//! every few seconds, restrict the threads that matter to the fast cores, and
+//! when it changes and every few seconds, restrict the threads that matter to the fast cores, and
 //! undo it as soon as the app leaves the screen.
 //!
 //! - Balanced: the main threads of common game engines.
@@ -19,12 +19,10 @@ use std::fs;
 
 use libc::pid_t;
 
-use super::{Context, Tweak};
+use super::{Context, Tweak, TOP_APP};
 use crate::config::Mode;
 use crate::process::{self, Thread};
 use crate::sched::{Change, Threads};
-
-const TOP_APP: &str = "/dev/cpuset/top-app/cgroup.procs";
 
 const GAME_THREADS: &[&str] = &[
     // Unity
@@ -66,8 +64,9 @@ fn wanted(pid: pid_t, thread: &Thread, mode: Mode) -> bool {
     }
 }
 
+/// Whether there is anything to do while the screen is on.
 fn is_useful(context: &Context) -> bool {
-    context.screen_on && context.mode != Mode::Battery && context.clusters.is_some()
+    context.mode != Mode::Battery && context.clusters.is_some()
 }
 
 impl Tweak for Foreground {
@@ -80,13 +79,13 @@ impl Tweak for Foreground {
         true
     }
 
-    fn needs_frequent_updates(&self, context: &Context) -> bool {
+    fn follows_apps(&self, context: &Context) -> bool {
         is_useful(context)
     }
 
     fn update(&mut self, context: &Context) {
         let cores = match context.clusters {
-            Some(clusters) if is_useful(context) => clusters.performance,
+            Some(clusters) if context.screen_on && is_useful(context) => clusters.performance,
             _ => return self.revert(),
         };
         if self.mode != Some(context.mode) {
@@ -94,7 +93,7 @@ impl Tweak for Foreground {
             self.mode = Some(context.mode);
         }
 
-        let list = fs::read_to_string(TOP_APP).unwrap_or_default();
+        let list = fs::read_to_string(format!("{TOP_APP}/cgroup.procs")).unwrap_or_default();
         let on_screen: HashSet<pid_t> =
             list.lines().filter_map(|line| line.trim().parse().ok()).collect();
 

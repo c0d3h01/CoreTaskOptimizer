@@ -3,6 +3,7 @@
 //! Where to look:
 //! - `tweaks/`   what gets tuned, one file per idea. Start here.
 //! - `daemon.rs` when tweaks run, and how they are undone.
+//! - `events.rs` what wakes the daemon early: signals, a change of app or screen.
 //! - `device.rs` screen, temperature and battery, which decide the mode.
 //! - `cpu.rs`    which cores are fast and which are efficient.
 //! - `sched.rs`  per-thread changes, `tunables.rs` changes to kernel files.
@@ -13,6 +14,7 @@ mod control;
 mod cpu;
 mod daemon;
 mod device;
+mod events;
 mod log;
 mod process;
 mod sched;

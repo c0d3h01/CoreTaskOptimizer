@@ -9,7 +9,7 @@ A root module for Android that keeps the app you're using smooth and moves backg
 | Tweak | Effect | Source |
 |---|---|---|
 | `services` | Drawing and touch input run before other work; log collectors and storage cleanup run after it | [services.rs](src/tweaks/services.rs) |
-| `foreground` | Game threads of the app on screen stay on the fast cores | [foreground.rs](src/tweaks/foreground.rs) |
+| `foreground` | Game threads of the app on screen stay on the fast cores, starting right after you switch to it | [foreground.rs](src/tweaks/foreground.rs) |
 | `background_cores` | Background apps stay on the efficient cores | [background_cores.rs](src/tweaks/background_cores.rs) |
 | `cpu_boost` | The CPU speeds up sooner for the app on screen, and later for background work | [cpu_boost.rs](src/tweaks/cpu_boost.rs) |
 | `memory` | Memory settings that suit compressed swap | [memory.rs](src/tweaks/memory.rs) |

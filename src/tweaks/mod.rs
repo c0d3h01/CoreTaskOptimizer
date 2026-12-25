@@ -19,6 +19,9 @@ mod services;
 use crate::config::{Config, Mode};
 use crate::cpu::{Clusters, Online};
 
+/// The group in which Android keeps the processes of the app on screen.
+pub const TOP_APP: &str = "/dev/cpuset/top-app";
+
 /// What a tweak can base its decisions on.
 pub struct Context {
     /// `None` when all cores are about equally fast.
@@ -48,8 +51,9 @@ pub trait Tweak {
         false
     }
 
-    /// Whether to run every few seconds instead of a few times a minute.
-    fn needs_frequent_updates(&self, _context: &Context) -> bool {
+    /// Whether to run soon after the app on screen changes or the screen turns on
+    /// or off, and every few seconds while it is on. Needs `runs_every_round`.
+    fn follows_apps(&self, _context: &Context) -> bool {
         false
     }
 }
