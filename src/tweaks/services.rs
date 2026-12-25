@@ -103,22 +103,20 @@ impl Tweak for Services {
 
     // Repeated on every full scan, because services restart and start new threads.
     fn update(&mut self, context: &Context) {
-        self.threads.remove_exited();
         // Listing every process is the most expensive thing the daemon does.
         let processes = process::list();
         for rule in RULES {
             let change = change_for(rule.kind, context);
             for process in processes.iter().filter(|process| process.matches(rule.process)) {
-                for thread in process::thread_ids(process.pid).into_iter().filter_map(Thread::read)
+                let threads = process::thread_ids(process.pid).into_iter().filter_map(Thread::read);
+                for thread in
+                    threads.filter(|t| rule.threads.is_empty() || t.is_named(rule.threads))
                 {
-                    let wanted = rule.threads.is_empty()
-                        || rule.threads.iter().any(|name| process::starts_with(&thread.name, name));
-                    if wanted {
-                        self.threads.apply(&thread, change);
-                    }
+                    self.threads.apply(&thread, change, &context.online);
                 }
             }
         }
+        self.threads.remove_exited();
     }
 
     fn revert(&mut self) {

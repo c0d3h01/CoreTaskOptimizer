@@ -1,13 +1,15 @@
 //! The `status` and `stop` commands, which talk to the running daemon.
 
 use std::fs::{self, File};
-use std::os::fd::AsRawFd;
+use std::io;
 use std::path::PathBuf;
 use std::thread::sleep;
 use std::time::Duration;
 
 use crate::config::data_file;
 
+/// The daemon keeps this file locked while it runs. The kernel releases the lock in
+/// any case, so a leftover file never looks like a running daemon.
 pub fn pid_file() -> PathBuf {
     data_file("daemon.pid")
 }
@@ -16,19 +18,12 @@ pub fn status_file() -> PathBuf {
     data_file("status")
 }
 
-/// The daemon holds this lock while it runs. The kernel releases it in any case,
-/// so a leftover file never looks like a running daemon.
-pub fn try_lock(file: &File) -> bool {
-    // SAFETY: the descriptor is valid while `file` is borrowed.
-    unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) == 0 }
-}
-
 fn running_pid() -> Option<libc::pid_t> {
     let file = File::open(pid_file()).ok()?;
-    if try_lock(&file) {
+    if file.try_lock().is_ok() {
         return None;
     }
-    fs::read_to_string(pid_file()).ok()?.trim().parse().ok().filter(|&pid| pid > 0)
+    io::read_to_string(&file).ok()?.trim().parse().ok().filter(|&pid| pid > 0)
 }
 
 fn signal(pid: libc::pid_t, signal: i32) -> Result<(), String> {
@@ -36,7 +31,7 @@ fn signal(pid: libc::pid_t, signal: i32) -> Result<(), String> {
     if unsafe { libc::kill(pid, signal) } == 0 {
         Ok(())
     } else {
-        Err(format!("cannot signal the daemon: {}", std::io::Error::last_os_error()))
+        Err(format!("cannot signal the daemon: {}", io::Error::last_os_error()))
     }
 }
 

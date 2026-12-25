@@ -52,12 +52,13 @@ struct App {
 
 #[derive(Default)]
 pub struct Foreground {
-    apps: HashMap<pid_t, App>,
+    /// `None` for a process in the group that isn't ours to change.
+    apps: HashMap<pid_t, Option<App>>,
     mode: Option<Mode>,
 }
 
 fn wanted(pid: pid_t, thread: &Thread, mode: Mode) -> bool {
-    let game = GAME_THREADS.iter().any(|name| process::starts_with(&thread.name, name));
+    let game = thread.is_named(GAME_THREADS);
     match mode {
         Mode::Battery => false,
         Mode::Balanced => game,
@@ -97,19 +98,23 @@ impl Tweak for Foreground {
         let on_screen: HashSet<pid_t> =
             list.lines().filter_map(|line| line.trim().parse().ok()).collect();
 
-        let left: Vec<pid_t> =
-            self.apps.keys().filter(|pid| !on_screen.contains(pid)).copied().collect();
-        for mut app in left.iter().filter_map(|pid| self.apps.remove(pid)) {
-            app.threads.revert_all();
-        }
+        self.apps.retain(|pid, app| {
+            let stays = on_screen.contains(pid);
+            if let Some(app) = app.as_mut().filter(|_| !stays) {
+                app.threads.revert_all();
+            }
+            stays
+        });
 
         let change = Change { cores: Some(cores), ..Change::default() };
         for pid in on_screen {
-            // This is in the group too, but `services` handles it.
-            if !self.apps.contains_key(&pid) && process::is_system_server(pid) {
+            // `system_server` is in the group too, but `services` handles it.
+            let app = self.apps.entry(pid);
+            let Some(app) =
+                app.or_insert_with(|| (!process::is_system_server(pid)).then(App::default))
+            else {
                 continue;
-            }
-            let app = self.apps.entry(pid).or_default();
+            };
             app.rounds += 1;
             if app.rounds.is_multiple_of(ROUNDS_BETWEEN_RECHECKS) {
                 app.seen.clear();
@@ -119,20 +124,20 @@ impl Tweak for Foreground {
                     continue;
                 }
                 if let Some(thread) = Thread::read(id).filter(|t| wanted(pid, t, context.mode)) {
-                    app.threads.apply(&thread, change);
+                    app.threads.apply(&thread, change, &context.online);
                 }
             }
         }
     }
 
     fn revert(&mut self) {
-        for (_, mut app) in self.apps.drain() {
+        for mut app in self.apps.drain().filter_map(|(_, app)| app) {
             app.threads.revert_all();
         }
     }
 
     fn status(&self) -> String {
-        let count: usize = self.apps.values().map(|app| app.threads.len()).sum();
+        let count: usize = self.apps.values().flatten().map(|app| app.threads.len()).sum();
         format!("{count} app threads on the fast cores")
     }
 }

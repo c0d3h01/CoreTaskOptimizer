@@ -39,10 +39,9 @@ impl Tweak for BackgroundCores {
             return;
         };
         for path in FILES {
-            let allowed = self.tunables.original(path).and_then(|list| CpuSet::parse(&list));
-            if let Some(cores) = allowed.and_then(|list| narrowed(list, clusters.efficiency)) {
-                self.tunables.set(path, &cores.to_string());
-            }
+            self.tunables.adjust(path, |list| {
+                narrowed(CpuSet::parse(list)?, clusters.efficiency).map(|cores| cores.to_string())
+            });
         }
     }
 

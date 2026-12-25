@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use crate::config::{self, Config, Mode, DATA_DIR};
-use crate::cpu::Clusters;
+use crate::cpu::{Clusters, Online};
 use crate::device::Device;
 use crate::tweaks::{self, Context, Tweak};
 use crate::{control, log, sched};
@@ -107,7 +107,8 @@ impl Daemon {
             self.last_full_scan = Some(Instant::now());
         }
 
-        let context = Context { clusters: self.clusters, mode, screen_on };
+        let context =
+            Context { clusters: self.clusters, online: Online::default(), mode, screen_on };
         let mut follow_apps = false;
         for tweak in &mut self.tweaks {
             if full_scan || tweak.runs_every_round() {
@@ -167,7 +168,7 @@ fn lock() -> Result<File, String> {
         .write(true)
         .open(&path)
         .map_err(|error| format!("cannot open {}: {error}", path.display()))?;
-    if !control::try_lock(&file) {
+    if file.try_lock().is_err() {
         return Err("the daemon is already running".to_string());
     }
     let _ = file.set_len(0);

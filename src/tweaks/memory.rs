@@ -34,8 +34,11 @@ fn only_zram(swaps: &str) -> bool {
 }
 
 impl Memory {
-    fn number(&self, path: &str) -> Option<u32> {
-        self.tunables.original(path)?.parse().ok()
+    /// Sets `path` to `value` if its original number is `unsuitable`.
+    fn replace(&mut self, path: &str, value: &str, unsuitable: fn(u32) -> bool) {
+        self.tunables.adjust(path, |original| {
+            original.parse().is_ok_and(unsuitable).then(|| value.to_string())
+        });
     }
 }
 
@@ -46,16 +49,10 @@ impl Tweak for Memory {
 
     fn update(&mut self, _context: &Context) {
         if read("/proc/swaps").is_some_and(|swaps| only_zram(&swaps)) {
-            if self.number(SWAPPINESS).is_some_and(|value| value < 100) {
-                self.tunables.set(SWAPPINESS, "100");
-            }
-            if self.number(PAGE_CLUSTER).is_some_and(|value| value > 0) {
-                self.tunables.set(PAGE_CLUSTER, "0");
-            }
+            self.replace(SWAPPINESS, "100", |value| value < 100);
+            self.replace(PAGE_CLUSTER, "0", |value| value > 0);
         }
-        if self.number(STAT_INTERVAL).is_some_and(|value| value < 10) {
-            self.tunables.set(STAT_INTERVAL, "10");
-        }
+        self.replace(STAT_INTERVAL, "10", |value| value < 10);
     }
 
     fn revert(&mut self) {

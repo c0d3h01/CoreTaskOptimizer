@@ -4,7 +4,7 @@ use std::fs;
 use std::time::{Duration, Instant};
 
 use crate::config::{Config, Mode};
-use crate::tunables::read;
+use crate::tunables::{read, read_number};
 
 /// Asking for battery values can wake a sensor chip, so do it rarely.
 const BATTERY_INTERVAL: Duration = Duration::from_secs(30);
@@ -73,7 +73,7 @@ impl Device {
         let Some(dir) = &self.battery else {
             return Battery::default();
         };
-        let number = |file: &str| read(&format!("{dir}/{file}"))?.parse::<i32>().ok();
+        let number = |file: &str| read_number::<i32>(&format!("{dir}/{file}"));
         Battery {
             // Reported in tenths of a degree. Ignore impossible values.
             celsius: number("temp").map(|temp| temp / 10).filter(|temp| (-40..=100).contains(temp)),

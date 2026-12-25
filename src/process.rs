@@ -1,6 +1,7 @@
 //! Finding processes and threads in `/proc`.
 
-use std::fs;
+use std::fs::{self, File};
+use std::io::Read;
 
 use libc::pid_t;
 
@@ -23,7 +24,7 @@ impl Process {
 }
 
 /// Prefix match that allows for the kernel having shortened `name`.
-pub fn starts_with(name: &str, wanted: &str) -> bool {
+fn starts_with(name: &str, wanted: &str) -> bool {
     name.starts_with(wanted) || (name.len() >= MAX_NAME && wanted.starts_with(name))
 }
 
@@ -42,28 +43,47 @@ impl Thread {
     pub fn read(id: pid_t) -> Option<Self> {
         // `/proc/<id>/stat` has the same fields, but the kernel adds up the CPU time
         // of every thread in the process for it, even when `id` is a single thread.
-        Self::parse(id, &fs::read_to_string(format!("/proc/{id}/task/{id}/stat")).ok()?)
+        let mut buffer = [0; 1024];
+        let stat = read_start(&format!("/proc/{id}/task/{id}/stat"), &mut buffer)?;
+        Self::parse(id, std::str::from_utf8(stat).ok()?)
     }
 
     /// Parses a `stat` file; proc(5) describes the fields.
     fn parse(id: pid_t, stat: &str) -> Option<Self> {
         // The name is in parentheses and can itself contain any character.
         let (start, end) = (stat.find('(')?, stat.rfind(')')?);
-        let fields: Vec<&str> = stat.get(end + 1..)?.split_whitespace().collect();
-        // proc(5) counts from 1 and the first field here is number 3.
-        let field = |number: usize| fields.get(number - 3);
-        Some(Self {
-            id,
-            name: stat.get(start + 1..end)?.to_string(),
-            nice: field(19)?.parse().ok()?,
-            policy: field(41)?.parse().ok()?,
-            start_time: field(22)?.parse().ok()?,
-        })
+        // proc(5) counts from 1 and the first field here is number 3. Each `nth`
+        // continues after the field before it.
+        let mut fields = stat.get(end + 1..)?.split_whitespace();
+        let nice = fields.nth(19 - 3)?.parse().ok()?;
+        let start_time = fields.nth(22 - 20)?.parse().ok()?;
+        let policy = fields.nth(41 - 23)?.parse().ok()?;
+        Some(Self { id, name: stat.get(start + 1..end)?.to_string(), nice, policy, start_time })
+    }
+
+    /// Whether the name starts with one of `names`.
+    pub fn is_named(&self, names: &[&str]) -> bool {
+        names.iter().any(|name| starts_with(&self.name, name))
     }
 
     pub fn is_realtime(&self) -> bool {
         self.policy == libc::SCHED_FIFO || self.policy == libc::SCHED_RR
     }
+}
+
+/// Reads the start of a small `/proc` file with a single `read`. The kernel
+/// produces these files in one piece, so asking for the size and for the end of
+/// the file, as `fs::read` does, would double the calls for every thread.
+fn read_start<'a>(path: &str, buffer: &'a mut [u8]) -> Option<&'a [u8]> {
+    let length = File::open(path).ok()?.read(buffer).ok()?;
+    buffer.get(..length)
+}
+
+fn comm(pid: pid_t) -> Option<String> {
+    // Names of kernel threads can be longer than `MAX_NAME`, but not than this.
+    let mut buffer = [0; 128];
+    let name = read_start(&format!("/proc/{pid}/comm"), &mut buffer)?;
+    Some(std::str::from_utf8(name).ok()?.trim_end().to_string())
 }
 
 fn numeric_entries(dir: &str) -> Vec<pid_t> {
@@ -77,13 +97,15 @@ pub fn list() -> Vec<Process> {
     numeric_entries("/proc")
         .into_iter()
         .filter_map(|pid| {
-            let name = fs::read_to_string(format!("/proc/{pid}/comm")).ok()?.trim_end().to_string();
+            let name = comm(pid)?;
             // Shared workers run unrelated jobs, so tuning one would have random effects.
             if name.starts_with("kworker/") {
                 return None;
             }
             // Native programs have a path here, apps have a package name.
-            let command = fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
+            let mut buffer = [0; 4096];
+            let command =
+                read_start(&format!("/proc/{pid}/cmdline"), &mut buffer).unwrap_or_default();
             let program = command.split(|&byte| byte == 0).next().unwrap_or_default();
             let program = String::from_utf8_lossy(program);
             let executable = match program.rsplit_once('/') {
@@ -100,7 +122,7 @@ pub fn thread_ids(pid: pid_t) -> Vec<pid_t> {
 }
 
 pub fn is_system_server(pid: pid_t) -> bool {
-    fs::read_to_string(format!("/proc/{pid}/comm")).is_ok_and(|name| name.trim() == "system_server")
+    comm(pid).is_some_and(|name| name == "system_server")
 }
 
 #[cfg(test)]

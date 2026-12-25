@@ -5,7 +5,7 @@ use std::io;
 
 use libc::{c_int, c_long, pid_t};
 
-use crate::cpu::{self, CpuSet};
+use crate::cpu::{CpuSet, Online};
 use crate::process::Thread;
 
 /// What to change about a thread. Nothing is changed by default.
@@ -31,6 +31,8 @@ struct Record {
     io_priority: Option<c_int>,
     /// Whether we restricted the cores. Only threads that could use all are.
     restricted: bool,
+    /// Whether `apply` found the thread since the last `remove_exited`.
+    seen: bool,
 }
 
 impl Record {
@@ -48,6 +50,23 @@ impl Record {
         let wanted = self.requested.nice.filter(|&nice| is_stronger(nice, thread.nice));
         if wanted.is_some_and(|nice| set_nice(thread.id, nice).is_ok()) {
             self.nice.get_or_insert(thread.nice);
+        }
+    }
+
+    /// Puts the original values back. The caller knows that `id` is still this thread.
+    fn restore(self, id: pid_t) {
+        if let Some(policy) = self.policy {
+            let _ = set_policy(id, policy, 0);
+        }
+        if let Some(nice) = self.nice {
+            let _ = set_nice(id, nice);
+        }
+        if self.restricted {
+            // It could use every core before. Cores that were offline then count too.
+            let _ = set_affinity(id, CpuSet(u64::MAX));
+        }
+        if let Some(priority) = self.io_priority {
+            let _ = set_io_priority(id, priority);
         }
     }
 }
@@ -70,22 +89,27 @@ impl Threads {
     ///
     /// Failures are skipped: threads exit at any time, and the kernel pins some
     /// of its own to fixed cores.
-    pub fn apply(&mut self, thread: &Thread, change: Change) {
+    pub fn apply(&mut self, thread: &Thread, change: Change, online: &Online) {
         let known = self.records.get_mut(&thread.id);
         match known.filter(|record| record.start_time == thread.start_time) {
-            Some(record) if record.requested == change => record.adjust_nice(thread),
+            Some(record) if record.requested == change => {
+                record.seen = true;
+                record.adjust_nice(thread);
+            }
             Some(_) => {
-                self.revert(thread.id);
+                if let Some(record) = self.records.remove(&thread.id) {
+                    record.restore(thread.id);
+                }
                 // Compare with the restored settings, not the changed ones.
                 if let Some(restored) = Thread::read(thread.id) {
-                    self.apply_new(&restored, change);
+                    self.apply_new(&restored, change, online);
                 }
             }
-            None => self.apply_new(thread, change),
+            None => self.apply_new(thread, change, online),
         }
     }
 
-    fn apply_new(&mut self, thread: &Thread, change: Change) {
+    fn apply_new(&mut self, thread: &Thread, change: Change, online: &Online) {
         let id = thread.id;
         let mut record = Record {
             start_time: thread.start_time,
@@ -94,6 +118,7 @@ impl Threads {
             policy: None,
             io_priority: None,
             restricted: false,
+            seen: true,
         };
 
         record.adjust_nice(thread);
@@ -106,7 +131,7 @@ impl Threads {
         if let Some(cores) = change.cores {
             // A thread that is already restricted chose its cores for a reason.
             let current = affinity(id).ok();
-            if let (Some(current), Some(online)) = (current, cpu::online()) {
+            if let (Some(current), Some(online)) = (current, online.get()) {
                 record.restricted = current.contains(online) && set_affinity(id, cores).is_ok();
             }
         }
@@ -120,37 +145,18 @@ impl Threads {
         self.records.insert(id, record);
     }
 
-    fn revert(&mut self, id: pid_t) {
-        let Some(record) = self.records.remove(&id) else {
-            return;
-        };
-        if !record.is_alive(id) {
-            return;
-        }
-        if let Some(policy) = record.policy {
-            let _ = set_policy(id, policy, 0);
-        }
-        if let Some(nice) = record.nice {
-            let _ = set_nice(id, nice);
-        }
-        if record.restricted {
-            // It could use every core before. Cores that were offline then count too.
-            let _ = set_affinity(id, CpuSet(u64::MAX));
-        }
-        if let Some(priority) = record.io_priority {
-            let _ = set_io_priority(id, priority);
-        }
-    }
-
     pub fn revert_all(&mut self) {
-        for id in self.records.keys().copied().collect::<Vec<_>>() {
-            self.revert(id);
+        for (id, record) in self.records.drain() {
+            if record.is_alive(id) {
+                record.restore(id);
+            }
         }
     }
 
-    /// Forgets threads that no longer exist.
+    /// Forgets threads that no longer exist. Call it after a pass over all threads:
+    /// only those that `apply` did not see since the last call have to be checked.
     pub fn remove_exited(&mut self) {
-        self.records.retain(|&id, record| record.is_alive(id));
+        self.records.retain(|&id, record| std::mem::take(&mut record.seen) || record.is_alive(id));
     }
 }
 
@@ -237,8 +243,13 @@ mod tests {
         let cores = affinity(id).unwrap();
         let mut threads = Threads::default();
         let one = CpuSet(1 << cores.0.trailing_zeros());
-        threads.apply(&before, Change { cores: Some(one), ..Change::default() });
+        let change = Change { cores: Some(one), ..Change::default() };
+        threads.apply(&before, change, &Online::default());
         assert_eq!(affinity(id).unwrap(), one);
+        // Kept while it runs, whether or not `apply` saw it since the last call.
+        threads.remove_exited();
+        threads.remove_exited();
+        assert_eq!(threads.len(), 1);
         threads.revert_all();
         assert_eq!(affinity(id).unwrap(), cores);
         assert_eq!(threads.len(), 0);

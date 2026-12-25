@@ -1,8 +1,9 @@
 //! CPU cores: sets of cores, and which ones are fast or efficient.
 
+use std::cell::OnceCell;
 use std::fs;
 
-use crate::tunables::read;
+use crate::tunables::{read, read_number};
 
 const CPU_DIR: &str = "/sys/devices/system/cpu";
 
@@ -11,10 +12,10 @@ const CPU_DIR: &str = "/sys/devices/system/cpu";
 pub struct CpuSet(pub u64);
 
 impl CpuSet {
-    /// Parses the kernel's list format, such as `0-3,6`.
+    /// Parses the kernel's list format, such as `0-3,6`. Some files use spaces.
     pub fn parse(list: &str) -> Option<Self> {
         let mut bits = 0;
-        for part in list.trim().split(',').filter(|part| !part.is_empty()) {
+        for part in list.split([',', ' ', '\n']).filter(|part| !part.is_empty()) {
             let (first, last) = part.split_once('-').unwrap_or((part, part));
             let (first, last): (u32, u32) = (first.parse().ok()?, last.parse().ok()?);
             if first > last || last >= u64::BITS {
@@ -52,9 +53,15 @@ impl std::fmt::Display for CpuSet {
     }
 }
 
-/// The cores that are running right now.
-pub fn online() -> Option<CpuSet> {
-    CpuSet::parse(&read(&format!("{CPU_DIR}/online"))?)
+/// The cores that are running. Looked up when first needed and then kept, so use
+/// a new one for each round: cores go offline and come back.
+#[derive(Default)]
+pub struct Online(OnceCell<Option<CpuSet>>);
+
+impl Online {
+    pub fn get(&self) -> Option<CpuSet> {
+        *self.0.get_or_init(|| CpuSet::parse(&read(&format!("{CPU_DIR}/online"))?))
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -74,24 +81,16 @@ impl Clusters {
 
 type Speeds = Vec<(CpuSet, u64)>;
 
-fn read_number(path: &str) -> Option<u64> {
-    read(path)?.parse().ok()
-}
-
 fn capacities(all: CpuSet) -> Speeds {
-    let speeds: Speeds = all
+    let speeds: Option<Speeds> = all
         .cpus()
-        .filter_map(|cpu| {
+        .map(|cpu| {
             let speed = read_number(&format!("{CPU_DIR}/cpu{cpu}/cpu_capacity"))?;
             Some((CpuSet(1 << cpu), speed))
         })
         .collect();
-    // A partial list could put a fast core in the wrong group.
-    if speeds.len() as u32 == all.len() {
-        speeds
-    } else {
-        Speeds::new()
-    }
+    // All or nothing: a partial list could put a fast core in the wrong group.
+    speeds.unwrap_or_default()
 }
 
 /// One entry per frequency policy. `related_cpus` includes cores that are offline.
@@ -103,9 +102,7 @@ fn max_frequencies() -> Speeds {
         .flatten()
         .filter_map(|policy| {
             let dir = policy.path().display().to_string();
-            // This file separates its cores with spaces.
-            let cpus = fs::read_to_string(format!("{dir}/related_cpus")).ok()?;
-            let cpus = CpuSet::parse(&cpus.split_whitespace().collect::<Vec<_>>().join(","))?;
+            let cpus = CpuSet::parse(&read(&format!("{dir}/related_cpus"))?)?;
             Some((cpus, read_number(&format!("{dir}/cpuinfo_max_freq"))?))
         })
         .collect()
@@ -142,6 +139,7 @@ mod tests {
     #[test]
     fn parses_and_prints_lists() {
         assert_eq!(CpuSet::parse("0-3,6\n"), Some(CpuSet(0b100_1111)));
+        assert_eq!(CpuSet::parse("4 5 6 7\n"), Some(CpuSet(0xf0)));
         assert_eq!(CpuSet::parse(""), Some(CpuSet(0)));
         assert_eq!(CpuSet::parse("3-1"), None);
         assert_eq!(CpuSet::parse("0-64"), None);
