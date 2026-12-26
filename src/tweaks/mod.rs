@@ -58,6 +58,8 @@ pub trait Tweak {
     }
 }
 
+/// The tweaks that are switched on. Their names are also what `task_optimizer set`
+/// prints, so that AndroidTweaker can leave those settings to us.
 pub fn enabled(config: &Config) -> Vec<Box<dyn Tweak>> {
     let mut tweaks: Vec<Box<dyn Tweak>> = Vec::new();
     if config.services {
@@ -73,7 +75,7 @@ pub fn enabled(config: &Config) -> Vec<Box<dyn Tweak>> {
         tweaks.push(Box::new(cpu_boost::CpuBoost::default()));
     }
     if config.memory {
-        tweaks.push(Box::new(memory::Memory::default()));
+        tweaks.push(Box::new(memory::Memory::new(config.swappiness)));
     }
     tweaks
 }

@@ -52,6 +52,18 @@ Edit `/data/adb/task_optimizer/config.conf`. Changes apply within about 15 secon
 
 You can also turn single tweaks off, and choose at which temperature and charge level boosts pause.
 
+## With AndroidTweaker
+
+[AndroidTweaker](https://github.com/c0d3h01/AndroidTweaker) covers what this module doesn't: CPU and GPU clocks, charging, display and battery stats. From version 3.6.0 on, with root, the two work as one:
+
+- Applying a profile in the app, by hand or with Smart switching, also sets it here at once. The app's swappiness setting carries over too.
+- The app leaves the settings of every tweak that is `on` here to the daemon, so they don't overwrite each other.
+- Boosts still pause here when the phone is hot or low on battery, whichever profile the app picks.
+
+There is nothing to set up. Turn a tweak off in `config.conf` to give its settings back to the app from the next time you apply a profile.
+
+Other tools can do the same with `task_optimizer set profile=performance`.
+
 ## If something goes wrong
 
 Disable the module in your root manager. The daemon notices within about 15 seconds and restores the original settings. The log is `/data/adb/task_optimizer/daemon.log`; please attach it when you open an issue.

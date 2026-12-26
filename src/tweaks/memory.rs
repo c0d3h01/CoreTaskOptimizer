@@ -10,7 +10,8 @@
 //! - `stat_interval` is how often each core wakes up to update statistics.
 //!
 //! Limits: only applies if all swap is zram, and never lowers a vendor's
-//! swappiness. Android's low memory killer is not touched.
+//! swappiness, unless you set one in `config.conf`. Android's low memory killer is
+//! not touched.
 
 use super::{Context, Tweak};
 use crate::tunables::{read, Tunables};
@@ -19,8 +20,9 @@ const SWAPPINESS: &str = "/proc/sys/vm/swappiness";
 const PAGE_CLUSTER: &str = "/proc/sys/vm/page-cluster";
 const STAT_INTERVAL: &str = "/proc/sys/vm/stat_interval";
 
-#[derive(Default)]
 pub struct Memory {
+    /// The user's choice, if any.
+    swappiness: Option<i32>,
     tunables: Tunables,
 }
 
@@ -34,6 +36,10 @@ fn only_zram(swaps: &str) -> bool {
 }
 
 impl Memory {
+    pub fn new(swappiness: Option<i32>) -> Self {
+        Self { swappiness, tunables: Tunables::default() }
+    }
+
     /// Sets `path` to `value` if its original number is `unsuitable`.
     fn replace(&mut self, path: &str, value: &str, unsuitable: fn(u32) -> bool) {
         self.tunables.adjust(path, |original| {
@@ -48,8 +54,13 @@ impl Tweak for Memory {
     }
 
     fn update(&mut self, _context: &Context) {
+        if let Some(value) = self.swappiness {
+            self.tunables.adjust(SWAPPINESS, |_| Some(value.to_string()));
+        }
         if read("/proc/swaps").is_some_and(|swaps| only_zram(&swaps)) {
-            self.replace(SWAPPINESS, "100", |value| value < 100);
+            if self.swappiness.is_none() {
+                self.replace(SWAPPINESS, "100", |value| value < 100);
+            }
             self.replace(PAGE_CLUSTER, "0", |value| value > 0);
         }
         self.replace(STAT_INTERVAL, "10", |value| value < 10);

@@ -29,6 +29,7 @@ Usage: task_optimizer <command>
 
   daemon <module_dir>  Run until stopped, or until the module is disabled
   status               Show what the running daemon is doing
+  set <key>=<value>... Change settings and list the tweaks that are on
   stop                 Stop the daemon and restore the original settings
   version              Print the version";
 
@@ -40,6 +41,7 @@ fn main() -> ExitCode {
             None => Err(format!("daemon needs the module directory\n\n{USAGE}")),
         },
         Some("status") => control::status(),
+        Some("set") => control::set(&args.collect::<Vec<_>>()),
         Some("stop") => control::stop(),
         Some("version") => {
             println!("{}", env!("CARGO_PKG_VERSION"));

@@ -3,6 +3,8 @@
 ## Unreleased
 
 - Reacts right after you switch apps or turn the screen on or off, instead of at the next check
+- Works together with AndroidTweaker 3.6.0 and later: follows its profile, and each setting is managed by only one of them
+- New `swappiness` setting, and a `set` command that changes settings
 - Each check makes about half as many system calls
 
 ## 3.0.0 (2026-12-22)

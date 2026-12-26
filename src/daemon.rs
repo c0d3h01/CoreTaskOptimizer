@@ -62,7 +62,7 @@ pub fn run(module_dir: PathBuf) -> Result<(), String> {
 }
 
 /// Root managers mark a module this way; without this, changes would stay until reboot.
-fn module_is_off(module_dir: &Path) -> bool {
+pub fn module_is_off(module_dir: &Path) -> bool {
     module_dir.join("disable").exists() || module_dir.join("remove").exists()
 }
 
@@ -128,10 +128,15 @@ impl Daemon {
 
     fn reload(&mut self) {
         log!("Reloading config.conf");
-        self.revert();
-        self.config = config::load();
         self.config_modified = config::modified();
-        self.tweaks = tweaks::enabled(&self.config);
+        let config = config::load();
+        // Tweaks follow a new profile by themselves. AndroidTweaker can change it
+        // often, and starting over would forget what other services insist on.
+        if (Config { profile: self.config.profile, ..config.clone() }) != self.config {
+            self.revert();
+            self.tweaks = tweaks::enabled(&config);
+        }
+        self.config = config;
         self.device.recheck();
         self.mode = None;
     }
