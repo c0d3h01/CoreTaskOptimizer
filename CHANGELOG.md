@@ -2,8 +2,21 @@
 
 ## Unreleased
 
+**New**
+- No more profiles: the daemon decides by itself when to boost. It also pauses boosts while Android's Battery Saver is on
+- The threads that draw the app on screen get a minimum speed, and game threads a higher one
+- The notification shade, status bar and gestures are drawn with the same priority as apps
 - Reacts right after you switch apps or turn the screen on or off, instead of at the next check
+
+**Fixed**
+- Threads that a game starts later no longer stay on the fast cores after the game leaves the screen
+
+**Changed**
 - Each check makes about half as many system calls
+
+**Removed**
+- The `profile` setting, which is now ignored
+- Everything that AndroidTweaker already does, so that the two never change the same setting: the `memory` tweak, `schedtune` boosts on older kernels, and the priority of `surfaceflinger`, the display composer and Qualcomm's GPU worker
 
 ## 3.0.0 (2026-12-22)
 

@@ -1,18 +1,21 @@
-//! Keeps the busiest threads of the app you're using on the fast cores.
+//! Helps the threads that draw the app you're using.
 //!
-//! How it works: the scheduler moves threads between small and big cores based
-//! on recent load. A game thread that rests between frames looks less busy than
-//! it is, gets moved to a small core, and misses the next frame. Android lists
-//! the processes of the app on screen in a "top-app" group. We read that list
-//! when it changes and every few seconds, restrict the threads that matter to the fast cores, and
-//! undo it as soon as the app leaves the screen.
+//! How it works: the scheduler picks a core and a clock speed from how busy a
+//! thread was lately. A thread that draws rests between frames, so it looks less
+//! busy than it is, and the next frame starts on a slow core at a low speed.
+//! Android lists the processes of the app on screen in a "top-app" group. We read
+//! that list when it changes and every few seconds, find the threads that draw,
+//! and undo everything as soon as the app leaves the screen.
 //!
-//! - Balanced: the main threads of common game engines.
-//! - Performance: also each app's main and render thread.
-//! - Battery, or screen off: nothing.
+//! - Every app: its main thread and the threads that render get a minimum speed.
+//! - Games: the main threads of common engines get a higher one, and stay on the
+//!   fast cores.
 //!
-//! Limits: needs a phone with different kinds of cores. Threads for which a game
-//! picked cores itself are left alone.
+//! Nothing is changed while boosts are paused or the screen is off.
+//!
+//! Limits: the minimum speed needs Linux 5.3 or later. Up to about 5.13, the
+//! kernel gives a thread no more than its group has, which `cpu_boost` sets.
+//! Threads for which a game picked cores itself keep them.
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -20,9 +23,9 @@ use std::fs;
 use libc::pid_t;
 
 use super::{Context, Tweak, TOP_APP};
-use crate::config::Mode;
+use crate::cpu::CpuSet;
 use crate::process::{self, Thread};
-use crate::sched::{Change, Threads};
+use crate::sched::{self, Change, Threads};
 
 const GAME_THREADS: &[&str] = &[
     // Unity
@@ -38,6 +41,21 @@ const GAME_THREADS: &[&str] = &[
     "GLThread",
 ];
 
+/// Next to the main thread of each process.
+const DRAWING_THREADS: &[&str] = &[
+    "RenderThread",
+    // Flutter
+    "1.ui",
+    "1.raster",
+    // Chrome and WebView
+    "VizCompositorThread",
+];
+
+/// Minimum speeds in percent. Slow cores often reach less than a third of the
+/// fastest core's speed, so the kernel then prefers a faster one for games.
+const GAME_SPEED: u32 = 30;
+const DRAWING_SPEED: u32 = 20;
+
 /// Threads get their names after they start, so look at all of them again now and then.
 const ROUNDS_BETWEEN_RECHECKS: u32 = 5;
 
@@ -48,25 +66,44 @@ struct App {
     rounds: u32,
 }
 
-#[derive(Default)]
-pub struct Foreground {
-    /// `None` for a process in the group that isn't ours to change.
-    apps: HashMap<pid_t, Option<App>>,
-    mode: Option<Mode>,
-}
-
-fn wanted(pid: pid_t, thread: &Thread, mode: Mode) -> bool {
-    let game = thread.is_named(GAME_THREADS);
-    match mode {
-        Mode::Battery => false,
-        Mode::Balanced => game,
-        Mode::Performance => game || thread.id == pid || thread.name.starts_with("RenderThread"),
+impl App {
+    fn revert(&mut self, pid: pid_t) {
+        // Threads that ours started since the last round.
+        for id in process::thread_ids(pid).into_iter().filter(|id| !self.seen.contains(id)) {
+            if let Some(thread) = Thread::read(id) {
+                self.threads.drop_inherited(&thread);
+            }
+        }
+        self.threads.revert_all();
     }
 }
 
-/// Whether there is anything to do while the screen is on.
-fn is_useful(context: &Context) -> bool {
-    context.mode != Mode::Battery && context.clusters.is_some()
+pub struct Foreground {
+    /// `None` for a process in the group that isn't ours to change.
+    apps: HashMap<pid_t, Option<App>>,
+    has_min_speed: bool,
+}
+
+/// What to change about a thread of the process `pid`, if anything.
+fn change_for(pid: pid_t, thread: &Thread, fast: Option<CpuSet>) -> Option<Change> {
+    if thread.is_named(GAME_THREADS) {
+        Some(Change { cores: fast, min_speed: Some(GAME_SPEED), ..Change::default() })
+    } else if thread.id == pid || thread.is_named(DRAWING_THREADS) {
+        Some(Change { min_speed: Some(DRAWING_SPEED), ..Change::default() })
+    } else {
+        None
+    }
+}
+
+impl Foreground {
+    pub fn new() -> Self {
+        Self { apps: HashMap::new(), has_min_speed: sched::has_min_speed() }
+    }
+
+    /// Whether there is anything to do while the screen is on.
+    fn is_useful(&self, context: &Context) -> bool {
+        !context.saving && (self.has_min_speed || context.clusters.is_some())
+    }
 }
 
 impl Tweak for Foreground {
@@ -80,32 +117,27 @@ impl Tweak for Foreground {
     }
 
     fn follows_apps(&self, context: &Context) -> bool {
-        is_useful(context)
+        self.is_useful(context)
     }
 
     fn update(&mut self, context: &Context) {
-        let cores = match context.clusters {
-            Some(clusters) if context.screen_on && is_useful(context) => clusters.performance,
-            _ => return self.revert(),
-        };
-        if self.mode != Some(context.mode) {
-            self.revert();
-            self.mode = Some(context.mode);
+        if !context.screen_on || !self.is_useful(context) {
+            return self.revert();
         }
 
         let list = fs::read_to_string(format!("{TOP_APP}/cgroup.procs")).unwrap_or_default();
         let on_screen: HashSet<pid_t> =
             list.lines().filter_map(|line| line.trim().parse().ok()).collect();
 
-        self.apps.retain(|pid, app| {
-            let stays = on_screen.contains(pid);
+        self.apps.retain(|&pid, app| {
+            let stays = on_screen.contains(&pid);
             if let Some(app) = app.as_mut().filter(|_| !stays) {
-                app.threads.revert_all();
+                app.revert(pid);
             }
             stays
         });
 
-        let change = Change { cores: Some(cores), ..Change::default() };
+        let fast = context.clusters.map(|clusters| clusters.performance);
         for pid in on_screen {
             // `system_server` is in the group too, but `services` handles it.
             let app = self.apps.entry(pid);
@@ -122,22 +154,28 @@ impl Tweak for Foreground {
                 if !app.seen.insert(id) {
                     continue;
                 }
-                if let Some(thread) = Thread::read(id).filter(|t| wanted(pid, t, context.mode)) {
-                    app.threads.apply(&thread, change, &context.online);
+                let Some(thread) = Thread::read(id) else {
+                    continue;
+                };
+                match change_for(pid, &thread, fast) {
+                    Some(change) => app.threads.apply(&thread, change, &context.online),
+                    None => app.threads.drop_inherited(&thread),
                 }
             }
         }
     }
 
     fn revert(&mut self) {
-        for mut app in self.apps.drain().filter_map(|(_, app)| app) {
-            app.threads.revert_all();
+        for (pid, app) in self.apps.drain() {
+            if let Some(mut app) = app {
+                app.revert(pid);
+            }
         }
     }
 
     fn status(&self) -> String {
         let count: usize = self.apps.values().flatten().map(|app| app.threads.len()).sum();
-        format!("{count} app threads on the fast cores")
+        format!("{count} threads of the app on screen boosted")
     }
 }
 
@@ -150,12 +188,15 @@ mod tests {
     }
 
     #[test]
-    fn picks_threads_by_mode() {
-        let (main, render, unity) =
-            (thread(1, "com.app"), thread(2, "RenderThread"), thread(3, "UnityMain"));
-        let picks = |mode| [&main, &render, &unity].map(|t| wanted(1, t, mode));
-        assert_eq!(picks(Mode::Battery), [false, false, false]);
-        assert_eq!(picks(Mode::Balanced), [false, false, true]);
-        assert_eq!(picks(Mode::Performance), [true, true, true]);
+    fn picks_threads_by_what_they_do() {
+        let fast = Some(CpuSet(0xf0));
+        let speed_and_cores = |id, name| {
+            change_for(1, &thread(id, name), fast).map(|change| (change.min_speed, change.cores))
+        };
+        assert_eq!(speed_and_cores(1, "com.app"), Some((Some(DRAWING_SPEED), None)));
+        assert_eq!(speed_and_cores(2, "RenderThread"), Some((Some(DRAWING_SPEED), None)));
+        assert_eq!(speed_and_cores(3, "UnityMain"), Some((Some(GAME_SPEED), fast)));
+        assert_eq!(speed_and_cores(4, "RenderThread 1"), Some((Some(GAME_SPEED), fast)));
+        assert_eq!(speed_and_cores(5, "Binder:1_1"), None);
     }
 }

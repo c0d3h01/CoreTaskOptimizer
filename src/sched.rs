@@ -6,7 +6,7 @@ use std::io;
 use libc::{c_int, c_long, pid_t};
 
 use crate::cpu::{CpuSet, Online};
-use crate::process::Thread;
+use crate::process::{self, Thread};
 
 /// What to change about a thread. Nothing is changed by default.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -18,17 +18,22 @@ pub struct Change {
     pub realtime: Option<i32>,
     /// Restrict the thread to these cores.
     pub cores: Option<CpuSet>,
+    /// Run at least at this speed while busy, in percent of the fastest core.
+    pub min_speed: Option<u32>,
     /// Use storage only when nothing else does.
     pub idle_io: bool,
 }
 
 struct Record {
     start_time: u64,
+    /// When we changed it, in the same unit.
+    changed: u64,
     requested: Change,
     /// Original values of what was really changed.
     nice: Option<i32>,
     policy: Option<c_int>,
     io_priority: Option<c_int>,
+    min_speed: Option<u32>,
     /// Whether we restricted the cores. Only threads that could use all are.
     restricted: bool,
     /// Whether `apply` found the thread since the last `remove_exited`.
@@ -68,6 +73,9 @@ impl Record {
         if let Some(priority) = self.io_priority {
             let _ = set_io_priority(id, priority);
         }
+        if let Some(speed) = self.min_speed {
+            let _ = set_min_speed(id, speed);
+        }
     }
 }
 
@@ -105,7 +113,34 @@ impl Threads {
                     self.apply_new(&restored, change, online);
                 }
             }
-            None => self.apply_new(thread, change, online),
+            None => {
+                self.drop_inherited(thread);
+                self.apply_new(thread, change, online);
+            }
+        }
+    }
+
+    /// Lifts limits from a thread that got them only because one of ours started it:
+    /// the kernel copies cores and minimum speed to new threads.
+    pub fn drop_inherited(&self, thread: &Thread) {
+        let id = thread.id;
+        let mut parents =
+            self.records.values().filter(|record| record.changed <= thread.start_time).peekable();
+        if parents.peek().is_none() || self.records.contains_key(&id) {
+            return;
+        }
+        let (cores, speed) = (affinity(id).ok(), min_speed(id).ok());
+        let (mut same_cores, mut same_speed) = (false, false);
+        for parent in parents {
+            same_cores |= parent.restricted && parent.requested.cores == cores;
+            same_speed |=
+                parent.min_speed.is_some() && parent.requested.min_speed.map(speed_units) == speed;
+        }
+        if same_cores {
+            let _ = set_affinity(id, CpuSet(u64::MAX));
+        }
+        if same_speed {
+            let _ = set_min_speed(id, 0);
         }
     }
 
@@ -113,10 +148,12 @@ impl Threads {
         let id = thread.id;
         let mut record = Record {
             start_time: thread.start_time,
+            changed: process::now(),
             requested: change,
             nice: None,
             policy: None,
             io_priority: None,
+            min_speed: None,
             restricted: false,
             seen: true,
         };
@@ -133,6 +170,14 @@ impl Threads {
             let current = affinity(id).ok();
             if let (Some(current), Some(online)) = (current, online.get()) {
                 record.restricted = current.contains(online) && set_affinity(id, cores).is_ok();
+            }
+        }
+        if let Some(wanted) = change.min_speed.map(speed_units) {
+            // The app or Android may have asked for more.
+            if let Some(original) = min_speed(id).ok().filter(|&current| current < wanted) {
+                if set_min_speed(id, wanted).is_ok() {
+                    record.min_speed = Some(original);
+                }
             }
         }
         if change.idle_io {
@@ -223,6 +268,62 @@ fn set_io_priority(id: pid_t, priority: c_int) -> io::Result<()> {
     check(result as c_long).map(drop)
 }
 
+/// The kernel measures speed in 1024ths.
+fn speed_units(percent: u32) -> u32 {
+    percent * 1024 / 100
+}
+
+/// The kernel's `sched_attr`, up to the fields for speed limits (Linux 5.3, or older
+/// Android kernels that include them).
+#[repr(C)]
+#[derive(Default)]
+struct Attributes {
+    size: u32,
+    policy: u32,
+    flags: u64,
+    nice: i32,
+    priority: u32,
+    runtime: u64,
+    deadline: u64,
+    period: u64,
+    min_speed: u32,
+    max_speed: u32,
+}
+
+const KEEP_POLICY: u64 = 0x08;
+const KEEP_PARAMETERS: u64 = 0x10;
+const SET_MIN_SPEED: u64 = 0x20;
+
+/// Whether this kernel supports `Change::min_speed`.
+pub fn has_min_speed() -> bool {
+    std::path::Path::new("/proc/sys/kernel/sched_util_clamp_min").exists()
+}
+
+fn attributes(id: pid_t) -> io::Result<Attributes> {
+    let mut attributes = Attributes::default();
+    let size = size_of::<Attributes>();
+    // SAFETY: the pointer is valid for the size we announce.
+    check(unsafe { libc::syscall(libc::SYS_sched_getattr, id, &raw mut attributes, size, 0) }
+        as c_long)?;
+    Ok(attributes)
+}
+
+fn min_speed(id: pid_t) -> io::Result<u32> {
+    attributes(id).map(|attributes| attributes.min_speed)
+}
+
+fn set_min_speed(id: pid_t, speed: u32) -> io::Result<()> {
+    let attributes = Attributes {
+        size: size_of::<Attributes>() as u32,
+        flags: KEEP_POLICY | KEEP_PARAMETERS | SET_MIN_SPEED,
+        min_speed: speed,
+        ..attributes(id)?
+    };
+    // SAFETY: the struct has the size it announces and outlives the call.
+    check(unsafe { libc::syscall(libc::SYS_sched_setattr, id, &raw const attributes, 0) } as c_long)
+        .map(drop)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -253,5 +354,37 @@ mod tests {
         threads.revert_all();
         assert_eq!(affinity(id).unwrap(), cores);
         assert_eq!(threads.len(), 0);
+    }
+
+    #[test]
+    fn lifts_inherited_limits_from_new_threads() {
+        // A thread of its own, so that other tests keep theirs.
+        std::thread::spawn(|| {
+            let id = || unsafe { libc::syscall(libc::SYS_gettid) } as pid_t;
+            let all = affinity(id()).unwrap();
+            let one = CpuSet(1 << all.0.trailing_zeros());
+            let speed = has_min_speed().then_some(20);
+            let mut threads = Threads::default();
+            let change = Change { cores: Some(one), min_speed: speed, ..Change::default() };
+            threads.apply(&Thread::read(id()).unwrap(), change, &Online::default());
+
+            // Without root the speed can stay as it was; then there is nothing to inherit.
+            let changed = min_speed(id()).unwrap_or(0);
+            let child = std::thread::spawn(move || {
+                assert_eq!(affinity(id()).unwrap(), one);
+                assert_eq!(min_speed(id()).unwrap_or(0), changed);
+                threads.drop_inherited(&Thread::read(id()).unwrap());
+                assert_eq!(affinity(id()).unwrap(), all);
+                assert_eq!(min_speed(id()).unwrap_or(0), 0);
+                threads
+            });
+            let mut threads = child.join().unwrap();
+            assert_eq!(affinity(id()).unwrap(), one);
+            threads.revert_all();
+            assert_eq!(affinity(id()).unwrap(), all);
+            assert_eq!(min_speed(id()).unwrap_or(0), 0);
+        })
+        .join()
+        .unwrap();
     }
 }

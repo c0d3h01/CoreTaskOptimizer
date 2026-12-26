@@ -4,7 +4,7 @@
 //! - `tweaks/`   what gets tuned, one file per idea. Start here.
 //! - `daemon.rs` when tweaks run, and how they are undone.
 //! - `events.rs` what wakes the daemon early: signals, a change of app or screen.
-//! - `device.rs` screen, temperature and battery, which decide the mode.
+//! - `device.rs` screen, temperature and battery, which decide when to boost.
 //! - `cpu.rs`    which cores are fast and which are efficient.
 //! - `sched.rs`  per-thread changes, `tunables.rs` changes to kernel files.
 //!   Both remember the original value so that everything can be restored.

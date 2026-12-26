@@ -9,9 +9,9 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use crate::config::{self, Config, Mode, DATA_DIR};
+use crate::config::{self, Config, DATA_DIR};
 use crate::cpu::{Clusters, Online};
-use crate::device::Device;
+use crate::device::{Device, Pause};
 use crate::events::Events;
 use crate::tweaks::{self, Context, Tweak};
 use crate::{control, log, sched};
@@ -72,7 +72,8 @@ struct Daemon {
     config: Config,
     config_modified: Option<std::time::SystemTime>,
     tweaks: Vec<Box<dyn Tweak>>,
-    mode: Option<Mode>,
+    /// Why boosts were paused in the last round. `None` before the first one.
+    pause: Option<Option<Pause>>,
     last_full_scan: Option<Instant>,
 }
 
@@ -85,7 +86,7 @@ impl Daemon {
             config_modified: config::modified(),
             tweaks: tweaks::enabled(&config),
             config,
-            mode: None,
+            pause: None,
             last_full_scan: None,
         }
     }
@@ -97,24 +98,28 @@ impl Daemon {
             self.reload();
         }
         let screen_on = self.device.screen_on();
-        let mode = self.device.mode(&self.config);
-        let mode_changed = self.mode.replace(mode) != Some(mode);
-        if mode_changed {
-            match self.device.pause() {
-                Some(reason) => log!("Mode: {mode:?}, boosts paused ({reason:?})"),
-                None => log!("Mode: {mode:?}"),
+        let pause = self.device.check_pause(&self.config);
+        let pause_changed = self.pause.replace(pause) != Some(pause);
+        if pause_changed {
+            match pause {
+                Some(reason) => log!("Boosts paused ({reason:?})"),
+                None => log!("Boosts on"),
             }
         }
 
         let interval = if screen_on { FULL_SCAN } else { FULL_SCAN_SCREEN_OFF };
         let full_scan =
-            mode_changed || self.last_full_scan.is_none_or(|last| last.elapsed() >= interval);
+            pause_changed || self.last_full_scan.is_none_or(|last| last.elapsed() >= interval);
         if full_scan {
             self.last_full_scan = Some(Instant::now());
         }
 
-        let context =
-            Context { clusters: self.clusters, online: Online::default(), mode, screen_on };
+        let context = Context {
+            clusters: self.clusters,
+            online: Online::default(),
+            saving: pause.is_some(),
+            screen_on,
+        };
         let mut follow_apps = false;
         for tweak in &mut self.tweaks {
             if full_scan || tweak.runs_every_round() {
@@ -133,7 +138,7 @@ impl Daemon {
         self.config_modified = config::modified();
         self.tweaks = tweaks::enabled(&self.config);
         self.device.recheck();
-        self.mode = None;
+        self.pause = None;
     }
 
     fn revert(&mut self) {
@@ -143,10 +148,10 @@ impl Daemon {
     }
 
     fn write_status(&self) {
-        let mut text = format!("Profile:  {:?}\n", self.config.profile);
-        if let Some(reason) = self.device.pause() {
-            text += &format!("Paused:   boosts are off ({reason:?})\n");
-        }
+        let mut text = match self.device.pause() {
+            Some(reason) => format!("Boosts:   paused ({reason:?})\n"),
+            None => "Boosts:   on\n".to_string(),
+        };
         if !self.device.knows_screen() {
             text += "Screen:   state unknown, assumed on\n";
         }

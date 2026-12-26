@@ -6,15 +6,12 @@
 //! never count as nearly idle. Background work gets a maximum instead, so that it
 //! doesn't push the CPU to its highest and least efficient speeds.
 //!
-//! Kernels have one of two interfaces for this:
-//! - `uclamp` (5.4 and later, some 4.x): minimum and maximum in percent.
-//! - `schedtune` (most 4.x): only a boost in percent.
-//!
-//! Limits: a higher value set by the vendor stays. Many vendors change these
-//! files on every touch; `tunables.rs` then leaves the file to them.
+//! Limits: needs a kernel with `uclamp` (5.4 and later, some 4.x). Older ones have
+//! `schedtune` instead, which AndroidTweaker sets. A higher value set by the vendor
+//! stays. Many vendors change these files on every touch; `tunables.rs` then leaves
+//! the file to them.
 
 use super::{Context, Tweak};
-use crate::config::Mode;
 use crate::tunables::Tunables;
 
 #[derive(Default)]
@@ -49,11 +46,9 @@ impl Tweak for CpuBoost {
     }
 
     fn update(&mut self, context: &Context) {
-        let (minimum, background_maximum) = match context.mode {
-            Mode::Battery => (None, Some(40)),
-            Mode::Balanced => (Some(10), Some(60)),
-            Mode::Performance => (Some(25), None),
-        };
+        // Threads that draw get more than this from `foreground`.
+        let (minimum, background_maximum) =
+            if context.saving { (None, 40) } else { (Some(10), 60) };
         // Look for an idle core first instead of queueing behind another task.
         let prefer_idle = minimum.map(|_| 1);
         let higher = |wanted, original| wanted > original;
@@ -61,9 +56,7 @@ impl Tweak for CpuBoost {
 
         self.adjust("/dev/cpuctl/top-app/cpu.uclamp.min", minimum, higher);
         self.adjust("/dev/cpuctl/top-app/cpu.uclamp.latency_sensitive", prefer_idle, higher);
-        self.adjust("/dev/cpuctl/background/cpu.uclamp.max", background_maximum, lower);
-        self.adjust("/dev/stune/top-app/schedtune.boost", minimum, higher);
-        self.adjust("/dev/stune/top-app/schedtune.prefer_idle", prefer_idle, higher);
+        self.adjust("/dev/cpuctl/background/cpu.uclamp.max", Some(background_maximum), lower);
     }
 
     fn revert(&mut self) {

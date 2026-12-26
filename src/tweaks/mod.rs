@@ -2,21 +2,19 @@
 //!
 //! | File                  | Idea                                              |
 //! |-----------------------|---------------------------------------------------|
-//! | `services.rs`         | Drawing and touch input run before other work     |
-//! | `foreground.rs`       | Game and render threads stay on the fast cores    |
+//! | `services.rs`         | Gestures and touch input run before other work    |
+//! | `foreground.rs`       | Threads that draw the app on screen run faster    |
 //! | `background_cores.rs` | Background work stays on the efficient cores      |
 //! | `cpu_boost.rs`        | The CPU speeds up sooner for the app you're using |
-//! | `memory.rs`           | Memory settings that suit compressed swap         |
 //!
 //! To add one: implement [`Tweak`], then list it in [`enabled`] and `config.rs`.
 
 mod background_cores;
 mod cpu_boost;
 mod foreground;
-mod memory;
 mod services;
 
-use crate::config::{Config, Mode};
+use crate::config::Config;
 use crate::cpu::{Clusters, Online};
 
 /// The group in which Android keeps the processes of the app on screen.
@@ -27,8 +25,8 @@ pub struct Context {
     /// `None` when all cores are about equally fast.
     pub clusters: Option<Clusters>,
     pub online: Online,
-    /// The profile in effect; `Battery` while the phone is hot or nearly empty.
-    pub mode: Mode,
+    /// Whether to go without boosts: the phone is hot, nearly empty or in Battery Saver.
+    pub saving: bool,
     pub screen_on: bool,
 }
 
@@ -36,7 +34,7 @@ pub trait Tweak {
     fn name(&self) -> &'static str;
 
     /// Brings the system in line with `context`. Called on every full scan: at the
-    /// start, after a mode change, and about once a minute, or less often while
+    /// start, when boosts pause or resume, and about once a minute, or less often while
     /// the screen is off.
     fn update(&mut self, context: &Context);
 
@@ -64,16 +62,13 @@ pub fn enabled(config: &Config) -> Vec<Box<dyn Tweak>> {
         tweaks.push(Box::new(services::Services::default()));
     }
     if config.foreground {
-        tweaks.push(Box::new(foreground::Foreground::default()));
+        tweaks.push(Box::new(foreground::Foreground::new()));
     }
     if config.background_cores {
         tweaks.push(Box::new(background_cores::BackgroundCores::default()));
     }
     if config.cpu_boost {
         tweaks.push(Box::new(cpu_boost::CpuBoost::default()));
-    }
-    if config.memory {
-        tweaks.push(Box::new(memory::Memory::default()));
     }
     tweaks
 }
