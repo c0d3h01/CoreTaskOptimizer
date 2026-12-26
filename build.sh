@@ -70,6 +70,8 @@ use_linker() {
     export "CARGO_TARGET_${name}_LINKER=$NDK_BIN/${target/armv7-/armv7a-}$API-clang"
     # Needed on devices with 16 KB memory pages.
     export "CARGO_TARGET_${name}_RUSTFLAGS=-C link-arg=-Wl,-z,max-page-size=16384"
+    # Cargo passes the test program to this command.
+    export "CARGO_TARGET_${name}_RUNNER=bash $PWD/build.sh run-on-device"
 }
 
 build_abi() {
@@ -115,8 +117,6 @@ run_tests() {
     abi=$(adb shell getprop ro.product.cpu.abi | tr -d '\r')
     target=$(target_of "$abi") || die "no supported device connected"
     use_linker "$target"
-    # Cargo passes the test program to this command.
-    export "CARGO_TARGET_$(tr 'a-z-' 'A-Z_' <<<"$target")_RUNNER=bash $PWD/build.sh run-on-device"
     cargo test --locked --target "$target"
 }
 

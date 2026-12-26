@@ -3,14 +3,14 @@
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 
-use crate::config::DATA_DIR;
+use crate::config::data_file;
 
 const MAX_SIZE: u64 = 256 * 1024;
 
 pub fn write(message: &str) {
-    let path = format!("{DATA_DIR}/daemon.log");
+    let path = data_file("daemon.log");
     if fs::metadata(&path).is_ok_and(|meta| meta.len() > MAX_SIZE) {
-        let _ = fs::rename(&path, format!("{path}.old"));
+        let _ = fs::rename(&path, data_file("daemon.log.old"));
     }
     if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(&path) {
         let _ = writeln!(file, "[{}] {message}", timestamp());

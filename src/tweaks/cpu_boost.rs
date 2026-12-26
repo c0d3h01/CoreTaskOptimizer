@@ -17,9 +17,6 @@ use super::{Context, Tweak};
 use crate::config::Mode;
 use crate::tunables::Tunables;
 
-const UCLAMP: &str = "/dev/cpuctl";
-const SCHEDTUNE: &str = "/dev/stune";
-
 #[derive(Default)]
 pub struct CpuBoost {
     tunables: Tunables,
@@ -37,13 +34,12 @@ fn percent(value: &str) -> Option<f32> {
 impl CpuBoost {
     /// Sets `path` to `wanted` if `improves(wanted, original)`, else restores it.
     fn adjust(&mut self, path: &str, wanted: Option<u32>, improves: fn(f32, f32) -> bool) {
-        let original = self.tunables.original(path).and_then(|value| percent(&value));
-        match (wanted, original) {
-            (Some(wanted), Some(original)) if improves(wanted as f32, original) => {
-                self.tunables.set(path, &wanted.to_string());
-            }
-            _ => self.tunables.restore(path),
-        }
+        self.tunables.adjust(path, |original| {
+            let original = percent(original)?;
+            wanted
+                .filter(|&wanted| improves(wanted as f32, original))
+                .map(|value| value.to_string())
+        });
     }
 }
 
@@ -53,9 +49,6 @@ impl Tweak for CpuBoost {
     }
 
     fn update(&mut self, context: &Context) {
-        if !context.full_scan {
-            return;
-        }
         let (minimum, background_maximum) = match context.mode {
             Mode::Battery => (None, Some(40)),
             Mode::Balanced => (Some(10), Some(60)),
@@ -66,11 +59,11 @@ impl Tweak for CpuBoost {
         let higher = |wanted, original| wanted > original;
         let lower = |wanted, original| wanted < original;
 
-        self.adjust(&format!("{UCLAMP}/top-app/cpu.uclamp.min"), minimum, higher);
-        self.adjust(&format!("{UCLAMP}/top-app/cpu.uclamp.latency_sensitive"), prefer_idle, higher);
-        self.adjust(&format!("{UCLAMP}/background/cpu.uclamp.max"), background_maximum, lower);
-        self.adjust(&format!("{SCHEDTUNE}/top-app/schedtune.boost"), minimum, higher);
-        self.adjust(&format!("{SCHEDTUNE}/top-app/schedtune.prefer_idle"), prefer_idle, higher);
+        self.adjust("/dev/cpuctl/top-app/cpu.uclamp.min", minimum, higher);
+        self.adjust("/dev/cpuctl/top-app/cpu.uclamp.latency_sensitive", prefer_idle, higher);
+        self.adjust("/dev/cpuctl/background/cpu.uclamp.max", background_maximum, lower);
+        self.adjust("/dev/stune/top-app/schedtune.boost", minimum, higher);
+        self.adjust("/dev/stune/top-app/schedtune.prefer_idle", prefer_idle, higher);
     }
 
     fn revert(&mut self) {

@@ -17,26 +17,27 @@ mod memory;
 mod services;
 
 use crate::config::{Config, Mode};
-use crate::cpu::Topology;
-use crate::process::Process;
+use crate::cpu::{Clusters, Online};
+
+/// The group in which Android keeps the processes of the app on screen.
+pub const TOP_APP: &str = "/dev/cpuset/top-app";
 
 /// What a tweak can base its decisions on.
-pub struct Context<'a> {
-    pub topology: &'a Topology,
+pub struct Context {
+    /// `None` when all cores are about equally fast.
+    pub clusters: Option<Clusters>,
+    pub online: Online,
     /// The profile in effect; `Battery` while the phone is hot or nearly empty.
     pub mode: Mode,
     pub screen_on: bool,
-    /// True at the start, after a mode change, and about once a minute.
-    pub full_scan: bool,
-    /// Every process, but only during a full scan. Listing them is the most
-    /// expensive thing the daemon does.
-    pub processes: &'a [Process],
 }
 
 pub trait Tweak {
     fn name(&self) -> &'static str;
 
-    /// Brings the system in line with `context`. Called every round.
+    /// Brings the system in line with `context`. Called on every full scan: at the
+    /// start, after a mode change, and about once a minute, or less often while
+    /// the screen is off.
     fn update(&mut self, context: &Context);
 
     /// Restores everything this tweak changed.
@@ -45,8 +46,14 @@ pub trait Tweak {
     /// One line for `task_optimizer status`.
     fn status(&self) -> String;
 
-    /// Whether to run every few seconds instead of a few times a minute.
-    fn needs_frequent_updates(&self, _context: &Context) -> bool {
+    /// Whether to call `update` in the short rounds between full scans too.
+    fn runs_every_round(&self) -> bool {
+        false
+    }
+
+    /// Whether to run soon after the app on screen changes or the screen turns on
+    /// or off, and every few seconds while it is on. Needs `runs_every_round`.
+    fn follows_apps(&self, _context: &Context) -> bool {
         false
     }
 }

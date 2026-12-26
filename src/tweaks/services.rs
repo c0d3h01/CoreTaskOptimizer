@@ -78,7 +78,7 @@ pub struct Services {
 }
 
 fn change_for(kind: Kind, context: &Context) -> Change {
-    let clusters = context.topology.clusters;
+    let clusters = context.clusters;
     // Staying on the fast cores costs battery, so only on request.
     let fast =
         clusters.filter(|_| context.mode == Mode::Performance).map(|cores| cores.performance);
@@ -103,24 +103,20 @@ impl Tweak for Services {
 
     // Repeated on every full scan, because services restart and start new threads.
     fn update(&mut self, context: &Context) {
-        if !context.full_scan {
-            return;
-        }
-        self.threads.remove_exited();
+        // Listing every process is the most expensive thing the daemon does.
+        let processes = process::list();
         for rule in RULES {
             let change = change_for(rule.kind, context);
-            for process in context.processes.iter().filter(|process| process.matches(rule.process))
-            {
-                for thread in process::thread_ids(process.pid).into_iter().filter_map(Thread::read)
+            for process in processes.iter().filter(|process| process.matches(rule.process)) {
+                let threads = process::thread_ids(process.pid).into_iter().filter_map(Thread::read);
+                for thread in
+                    threads.filter(|t| rule.threads.is_empty() || t.is_named(rule.threads))
                 {
-                    let wanted = rule.threads.is_empty()
-                        || rule.threads.iter().any(|name| process::starts_with(&thread.name, name));
-                    if wanted {
-                        self.threads.apply(&thread, change);
-                    }
+                    self.threads.apply(&thread, change, &context.online);
                 }
             }
         }
+        self.threads.remove_exited();
     }
 
     fn revert(&mut self) {

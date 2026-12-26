@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Reacts right after you switch apps or turn the screen on or off, instead of at the next check
+- Each check makes about half as many system calls
+
 ## 3.0.0 (2026-12-22)
 
 The module is now a small background daemon, rewritten in Rust.

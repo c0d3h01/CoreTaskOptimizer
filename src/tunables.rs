@@ -6,6 +6,7 @@
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
+use std::str::FromStr;
 
 use crate::log;
 
@@ -29,6 +30,10 @@ pub fn read(path: &str) -> Option<String> {
     Some(fs::read_to_string(path).ok()?.trim().to_string())
 }
 
+pub fn read_number<T: FromStr>(path: &str) -> Option<T> {
+    read(path)?.parse().ok()
+}
+
 fn write(path: &str, value: &str) -> std::io::Result<()> {
     // The kernel expects the value in a single write.
     OpenOptions::new().write(true).open(path)?.write_all(value.as_bytes())
@@ -40,82 +45,92 @@ impl Tunables {
         self.entries.values().filter(|entry| !entry.given_up).count()
     }
 
-    /// The value this file would have without us: the one from before our change,
-    /// or a newer one written by someone else.
-    pub fn original(&self, path: &str) -> Option<String> {
-        let current = read(path)?;
-        match self.entries.get(path) {
-            Some(entry) if entry.applied == current => Some(entry.original.clone()),
-            _ => Some(current),
+    /// Sets the file to what `decide` returns, or restores it for `None`. `decide`
+    /// gets the value the file would have without us: the one from before our
+    /// change, or a newer one written by someone else.
+    ///
+    /// Does nothing if this kernel does not have the setting.
+    pub fn adjust(&mut self, path: &str, decide: impl FnOnce(&str) -> Option<String>) {
+        let entry = self.entries.get_mut(path);
+        if entry.as_ref().is_some_and(|entry| entry.given_up) {
+            return;
         }
-    }
-
-    /// Writes `value`, unless this kernel does not have the setting.
-    pub fn set(&mut self, path: &str, value: &str) {
         let Some(current) = read(path) else {
             return;
         };
-        let entry = self.entries.entry(path.to_string()).or_insert_with(|| Entry {
-            original: current.clone(),
-            requested: String::new(),
-            applied: current.clone(),
-            conflicts: 0,
-            given_up: false,
-        });
-        if entry.given_up {
-            return;
+        let original = match &entry {
+            Some(entry) if entry.applied == current => &entry.original,
+            _ => &current,
+        };
+        match (decide(original), entry) {
+            (Some(value), Some(entry)) => entry.set(path, current, value),
+            (Some(value), None) => {
+                let mut entry = Entry {
+                    original: current.clone(),
+                    requested: String::new(),
+                    applied: current.clone(),
+                    conflicts: 0,
+                    given_up: false,
+                };
+                entry.set(path, current, value);
+                self.entries.insert(path.to_string(), entry);
+            }
+            (None, Some(entry)) => entry.restore(path, current),
+            (None, None) => {}
         }
-        if current != entry.applied {
+    }
+
+    pub fn restore_all(&mut self) {
+        for (path, entry) in self.entries.iter_mut().filter(|(_, entry)| !entry.given_up) {
+            entry.restore(path, read(path).unwrap_or_default());
+        }
+    }
+}
+
+impl Entry {
+    fn set(&mut self, path: &str, current: String, value: String) {
+        if current != self.applied {
             // Someone else wrote a new value; that is now the one to go back to.
-            entry.original = current.clone();
-            entry.conflicts += 1;
-            if entry.conflicts > MAX_CONFLICTS {
-                entry.given_up = true;
+            self.original = current.clone();
+            self.conflicts += 1;
+            if self.conflicts > MAX_CONFLICTS {
+                self.given_up = true;
                 log!("{path}: managed by another service, leaving it at {current}");
                 return;
             }
-        } else if entry.requested == value {
+        } else if self.requested == value {
             return;
         }
 
-        match write(path, value) {
+        match write(path, &value) {
             Ok(()) => {
-                entry.requested = value.to_string();
-                entry.applied = read(path).unwrap_or_default();
-                if entry.applied != current {
-                    log!("{path}: {current} -> {}", entry.applied);
+                self.requested = value;
+                self.applied = read(path).unwrap_or_default();
+                if self.applied != current {
+                    log!("{path}: {current} -> {}", self.applied);
                 }
             }
             Err(error) => {
-                entry.given_up = true;
+                self.given_up = true;
                 log!("{path}: cannot write {value}: {error}");
             }
         }
     }
 
-    /// Puts the original value back, unless someone else changed it since.
-    pub fn restore(&mut self, path: &str) {
-        let Some(entry) = self.entries.get_mut(path).filter(|entry| !entry.given_up) else {
-            return;
-        };
-        let current = read(path).unwrap_or_default();
-        if current != entry.applied {
-            entry.original = current;
-        } else if entry.applied != entry.original {
-            match write(path, &entry.original) {
-                Ok(()) => log!("{path}: restored {}", entry.original),
-                Err(error) => log!("{path}: cannot restore {}: {error}", entry.original),
+    /// Puts the original value back, unless someone else changed it since. The
+    /// entry stays, for its conflict count.
+    fn restore(&mut self, path: &str, current: String) {
+        if current != self.applied {
+            self.original = current.clone();
+            self.applied = current;
+        } else if self.applied != self.original {
+            match write(path, &self.original) {
+                Ok(()) => log!("{path}: restored {}", self.original),
+                Err(error) => log!("{path}: cannot restore {}: {error}", self.original),
             }
+            self.applied = read(path).unwrap_or_default();
         }
-        // Keep the entry for its conflict count.
-        entry.applied = read(path).unwrap_or_default();
-        entry.requested.clear();
-    }
-
-    pub fn restore_all(&mut self) {
-        for path in self.entries.keys().cloned().collect::<Vec<_>>() {
-            self.restore(&path);
-        }
+        self.requested.clear();
     }
 }
 
@@ -129,15 +144,30 @@ mod tests {
         path.display().to_string()
     }
 
+    fn set(tunables: &mut Tunables, path: &str, value: &str) {
+        tunables.adjust(path, |_| Some(value.to_string()));
+    }
+
+    /// What `adjust` reports as the original. Also restores it.
+    fn original(tunables: &mut Tunables, path: &str) -> String {
+        let mut seen = String::new();
+        tunables.adjust(path, |value| {
+            seen = value.to_string();
+            None
+        });
+        seen
+    }
+
     // The kernel replaces a file's value on write; a regular file keeps longer
     // leftovers, so these tests use values of equal length.
     #[test]
     fn restores_the_original() {
         let path = temp_file("restore", "60\n");
         let mut tunables = Tunables::default();
-        tunables.set(&path, "99");
+        set(&mut tunables, &path, "99");
         assert_eq!(read(&path).unwrap(), "99");
-        assert_eq!(tunables.original(&path).unwrap(), "60");
+        assert_eq!(original(&mut tunables, &path), "60");
+        assert_eq!(read(&path).unwrap(), "60");
         tunables.restore_all();
         assert_eq!(read(&path).unwrap(), "60");
         fs::remove_file(path).unwrap();
@@ -147,10 +177,10 @@ mod tests {
     fn gives_up_when_another_service_insists() {
         let path = temp_file("conflict", "10");
         let mut tunables = Tunables::default();
-        tunables.set(&path, "50");
+        set(&mut tunables, &path, "50");
         for _ in 0..=MAX_CONFLICTS {
             fs::write(&path, "20").unwrap();
-            tunables.set(&path, "50");
+            set(&mut tunables, &path, "50");
         }
         assert_eq!(read(&path).unwrap(), "20");
         assert_eq!(tunables.active(), 0);
@@ -163,19 +193,19 @@ mod tests {
     fn respects_a_newer_value_from_another_service() {
         let path = temp_file("newer", "10");
         let mut tunables = Tunables::default();
-        tunables.set(&path, "50");
+        set(&mut tunables, &path, "50");
         fs::write(&path, "77").unwrap();
-        assert_eq!(tunables.original(&path).unwrap(), "77");
-        tunables.restore(&path);
+        assert_eq!(original(&mut tunables, &path), "77");
         assert_eq!(read(&path).unwrap(), "77");
-        assert_eq!(tunables.original(&path).unwrap(), "77");
+        tunables.restore_all();
+        assert_eq!(read(&path).unwrap(), "77");
         fs::remove_file(path).unwrap();
     }
 
     #[test]
     fn ignores_missing_files() {
         let mut tunables = Tunables::default();
-        tunables.set("/nonexistent/setting", "1");
+        set(&mut tunables, "/nonexistent/setting", "1");
         assert_eq!(tunables.active(), 0);
     }
 }

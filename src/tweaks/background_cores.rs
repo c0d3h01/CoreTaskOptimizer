@@ -35,17 +35,13 @@ impl Tweak for BackgroundCores {
     }
 
     fn update(&mut self, context: &Context) {
-        let Some(clusters) = context.topology.clusters.filter(|_| context.full_scan) else {
+        let Some(clusters) = context.clusters else {
             return;
         };
         for path in FILES {
-            let allowed = self.tunables.original(path).and_then(|list| CpuSet::parse(&list));
-            let cores = allowed
-                .filter(|allowed| !allowed.is_empty())
-                .and_then(|allowed| narrowed(allowed, clusters.efficiency));
-            if let Some(cores) = cores {
-                self.tunables.set(path, &cores.to_string());
-            }
+            self.tunables.adjust(path, |list| {
+                narrowed(CpuSet::parse(list)?, clusters.efficiency).map(|cores| cores.to_string())
+            });
         }
     }
 

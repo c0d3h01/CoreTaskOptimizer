@@ -45,8 +45,13 @@ impl Default for Config {
     }
 }
 
+/// The path of a file in the data directory.
+pub fn data_file(name: &str) -> PathBuf {
+    PathBuf::from(DATA_DIR).join(name)
+}
+
 fn path() -> PathBuf {
-    PathBuf::from(DATA_DIR).join("config.conf")
+    data_file("config.conf")
 }
 
 /// Changes whenever the file is edited.

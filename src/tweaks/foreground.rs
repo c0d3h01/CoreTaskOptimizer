@@ -4,7 +4,7 @@
 //! on recent load. A game thread that rests between frames looks less busy than
 //! it is, gets moved to a small core, and misses the next frame. Android lists
 //! the processes of the app on screen in a "top-app" group. We read that list
-//! every few seconds, restrict the threads that matter to the fast cores, and
+//! when it changes and every few seconds, restrict the threads that matter to the fast cores, and
 //! undo it as soon as the app leaves the screen.
 //!
 //! - Balanced: the main threads of common game engines.
@@ -19,12 +19,10 @@ use std::fs;
 
 use libc::pid_t;
 
-use super::{Context, Tweak};
+use super::{Context, Tweak, TOP_APP};
 use crate::config::Mode;
 use crate::process::{self, Thread};
 use crate::sched::{Change, Threads};
-
-const TOP_APP: &str = "/dev/cpuset/top-app/cgroup.procs";
 
 const GAME_THREADS: &[&str] = &[
     // Unity
@@ -46,31 +44,29 @@ const ROUNDS_BETWEEN_RECHECKS: u32 = 5;
 #[derive(Default)]
 struct App {
     seen: HashSet<pid_t>,
-    changed: Vec<pid_t>,
+    threads: Threads,
     rounds: u32,
 }
 
 #[derive(Default)]
 pub struct Foreground {
-    apps: HashMap<pid_t, App>,
-    threads: Threads,
+    /// `None` for a process in the group that isn't ours to change.
+    apps: HashMap<pid_t, Option<App>>,
     mode: Option<Mode>,
 }
 
 fn wanted(pid: pid_t, thread: &Thread, mode: Mode) -> bool {
+    let game = thread.is_named(GAME_THREADS);
     match mode {
         Mode::Battery => false,
-        Mode::Balanced => GAME_THREADS.iter().any(|name| thread.name.starts_with(name)),
-        Mode::Performance => {
-            thread.id == pid
-                || thread.name.starts_with("RenderThread")
-                || GAME_THREADS.iter().any(|name| thread.name.starts_with(name))
-        }
+        Mode::Balanced => game,
+        Mode::Performance => game || thread.id == pid || thread.name.starts_with("RenderThread"),
     }
 }
 
+/// Whether there is anything to do while the screen is on.
 fn is_useful(context: &Context) -> bool {
-    context.screen_on && context.mode != Mode::Battery && context.topology.clusters.is_some()
+    context.mode != Mode::Battery && context.clusters.is_some()
 }
 
 impl Tweak for Foreground {
@@ -78,13 +74,18 @@ impl Tweak for Foreground {
         "foreground"
     }
 
-    fn needs_frequent_updates(&self, context: &Context) -> bool {
+    // Also when nothing is needed, to let go of threads soon after the screen turns off.
+    fn runs_every_round(&self) -> bool {
+        true
+    }
+
+    fn follows_apps(&self, context: &Context) -> bool {
         is_useful(context)
     }
 
     fn update(&mut self, context: &Context) {
-        let cores = match context.topology.clusters {
-            Some(clusters) if is_useful(context) => clusters.performance,
+        let cores = match context.clusters {
+            Some(clusters) if context.screen_on && is_useful(context) => clusters.performance,
             _ => return self.revert(),
         };
         if self.mode != Some(context.mode) {
@@ -92,46 +93,51 @@ impl Tweak for Foreground {
             self.mode = Some(context.mode);
         }
 
-        let list = fs::read_to_string(TOP_APP).unwrap_or_default();
+        let list = fs::read_to_string(format!("{TOP_APP}/cgroup.procs")).unwrap_or_default();
         let on_screen: HashSet<pid_t> =
             list.lines().filter_map(|line| line.trim().parse().ok()).collect();
 
-        let left: Vec<pid_t> =
-            self.apps.keys().filter(|pid| !on_screen.contains(pid)).copied().collect();
-        for id in left.iter().filter_map(|pid| self.apps.remove(pid)).flat_map(|app| app.changed) {
-            self.threads.revert(id);
-        }
+        self.apps.retain(|pid, app| {
+            let stays = on_screen.contains(pid);
+            if let Some(app) = app.as_mut().filter(|_| !stays) {
+                app.threads.revert_all();
+            }
+            stays
+        });
 
         let change = Change { cores: Some(cores), ..Change::default() };
         for pid in on_screen {
-            // This is in the group too, but `services` handles it.
-            if !self.apps.contains_key(&pid) && process::is_system_server(pid) {
+            // `system_server` is in the group too, but `services` handles it.
+            let app = self.apps.entry(pid);
+            let Some(app) =
+                app.or_insert_with(|| (!process::is_system_server(pid)).then(App::default))
+            else {
                 continue;
-            }
-            let app = self.apps.entry(pid).or_default();
+            };
             app.rounds += 1;
             if app.rounds.is_multiple_of(ROUNDS_BETWEEN_RECHECKS) {
                 app.seen.clear();
             }
             for id in process::thread_ids(pid) {
-                if !app.seen.insert(id) || app.changed.contains(&id) {
+                if !app.seen.insert(id) {
                     continue;
                 }
                 if let Some(thread) = Thread::read(id).filter(|t| wanted(pid, t, context.mode)) {
-                    self.threads.apply(&thread, change);
-                    app.changed.push(id);
+                    app.threads.apply(&thread, change, &context.online);
                 }
             }
         }
     }
 
     fn revert(&mut self) {
-        self.apps.clear();
-        self.threads.revert_all();
+        for mut app in self.apps.drain().filter_map(|(_, app)| app) {
+            app.threads.revert_all();
+        }
     }
 
     fn status(&self) -> String {
-        format!("{} app threads on the fast cores", self.threads.len())
+        let count: usize = self.apps.values().flatten().map(|app| app.threads.len()).sum();
+        format!("{count} app threads on the fast cores")
     }
 }
 
