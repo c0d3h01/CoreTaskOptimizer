@@ -1,4 +1,4 @@
-//! The `status`, `set` and `stop` commands, which talk to the running daemon.
+//! The `status` and `stop` commands, which talk to the running daemon.
 
 use std::fs::{self, File};
 use std::io;
@@ -6,8 +6,7 @@ use std::path::PathBuf;
 use std::thread::sleep;
 use std::time::Duration;
 
-use crate::config::{self, data_file};
-use crate::{daemon, tweaks};
+use crate::config::data_file;
 
 /// The daemon keeps this file locked while it runs. The kernel releases the lock in
 /// any case, so a leftover file never looks like a running daemon.
@@ -51,23 +50,6 @@ pub fn status() -> Result<(), String> {
     let text = wait_for(|| fs::read_to_string(status_file()).ok())
         .ok_or("The daemon is running but did not answer")?;
     println!("Running, PID {pid}, version {}\n{text}", env!("CARGO_PKG_VERSION"));
-    Ok(())
-}
-
-/// Changes `config.conf` and prints the names of the tweaks that are on. This is how
-/// AndroidTweaker passes on its profile and learns which settings to leave to us.
-pub fn set(settings: &[String]) -> Result<(), String> {
-    let program = std::env::current_exe().map_err(|error| error.to_string())?;
-    if program.parent().is_some_and(daemon::module_is_off) {
-        return Err("The module is disabled".to_string());
-    }
-    let (config, changed) = config::change(settings)?;
-    // Without a running daemon, it reads the file when it starts.
-    if let Some(pid) = running_pid().filter(|_| changed) {
-        signal(pid, libc::SIGHUP)?;
-    }
-    let names: Vec<_> = tweaks::enabled(&config).iter().map(|tweak| tweak.name()).collect();
-    println!("{}", names.join(" "));
     Ok(())
 }
 

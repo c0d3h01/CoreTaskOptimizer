@@ -86,6 +86,17 @@ fn comm(pid: pid_t) -> Option<String> {
     Some(std::str::from_utf8(name).ok()?.trim_end().to_string())
 }
 
+/// The present in the unit of [`Thread::start_time`]: clock ticks since boot.
+pub fn now() -> u64 {
+    // SAFETY: clock_gettime only writes to the struct we pass.
+    unsafe {
+        let mut time: libc::timespec = std::mem::zeroed();
+        libc::clock_gettime(libc::CLOCK_BOOTTIME, &mut time);
+        let ticks = libc::sysconf(libc::_SC_CLK_TCK) as u64;
+        time.tv_sec as u64 * ticks + time.tv_nsec as u64 * ticks / 1_000_000_000
+    }
+}
+
 fn numeric_entries(dir: &str) -> Vec<pid_t> {
     let Ok(entries) = fs::read_dir(dir) else {
         return Vec::new();

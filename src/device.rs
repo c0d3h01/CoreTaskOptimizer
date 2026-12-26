@@ -1,12 +1,14 @@
 //! Screen, battery and temperature: when to boost, and when to hold back.
 
 use std::fs;
+use std::process::Command;
 use std::time::{Duration, Instant};
 
-use crate::config::{Config, Mode};
+use crate::config::Config;
 use crate::tunables::{read, read_number};
 
-/// Asking for battery values can wake a sensor chip, so do it rarely.
+/// Asking for battery values can wake a sensor chip and Battery Saver needs another
+/// program, so do it rarely.
 const BATTERY_INTERVAL: Duration = Duration::from_secs(30);
 
 /// How far values must recover before boosts resume, so that they don't flicker.
@@ -17,6 +19,7 @@ const RECHARGE: i32 = 5;
 pub enum Pause {
     Hot,
     LowBattery,
+    BatterySaver,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -24,6 +27,8 @@ struct Battery {
     celsius: Option<i32>,
     percent: Option<i32>,
     discharging: bool,
+    /// Whether the user or Android turned Battery Saver on.
+    saver: bool,
 }
 
 pub struct Device {
@@ -52,21 +57,18 @@ impl Device {
         self.backlight.is_some()
     }
 
+    /// Why boosts are paused, as of the last check.
     pub fn pause(&self) -> Option<Pause> {
         self.pause
     }
 
-    /// The configured profile, or `Battery` while the device needs a break.
-    pub fn mode(&mut self, config: &Config) -> Mode {
+    /// Whether boosts have to pause. Checks the battery if the last time is long ago.
+    pub fn check_pause(&mut self, config: &Config) -> Option<Pause> {
         if self.checked.is_none_or(|checked| checked.elapsed() >= BATTERY_INTERVAL) {
             self.checked = Some(Instant::now());
             self.pause = next_pause(self.read_battery(), config, self.pause);
         }
-        if self.pause.is_some() {
-            Mode::Battery
-        } else {
-            config.profile
-        }
+        self.pause
     }
 
     /// Forces a battery check, for when the limits changed.
@@ -75,8 +77,9 @@ impl Device {
     }
 
     fn read_battery(&self) -> Battery {
+        let saver = battery_saver();
         let Some(dir) = &self.battery else {
-            return Battery::default();
+            return Battery { saver, ..Battery::default() };
         };
         let number = |file: &str| read_number::<i32>(&format!("{dir}/{file}"));
         Battery {
@@ -84,6 +87,7 @@ impl Device {
             celsius: number("temp").map(|temp| temp / 10).filter(|temp| (-40..=100).contains(temp)),
             percent: number("capacity"),
             discharging: read(&format!("{dir}/status")).as_deref() == Some("Discharging"),
+            saver,
         }
     }
 }
@@ -96,9 +100,20 @@ fn next_pause(battery: Battery, config: &Config, current: Option<Pause>) -> Opti
         Some(Pause::Hot)
     } else if battery.discharging && battery.percent.is_some_and(|percent| percent <= low_limit) {
         Some(Pause::LowBattery)
+    } else if battery.saver {
+        Some(Pause::BatterySaver)
     } else {
         None
     }
+}
+
+/// Asks Android, which has no file for it. `timeout` keeps us from waiting for a
+/// system that hangs.
+fn battery_saver() -> bool {
+    Command::new("/system/bin/timeout")
+        .args(["2", "/system/bin/cmd", "settings", "get", "global", "low_power"])
+        .output()
+        .is_ok_and(|output| output.stdout.trim_ascii() == b"1")
 }
 
 fn find_backlight() -> Option<String> {
@@ -128,7 +143,7 @@ mod tests {
     use super::*;
 
     fn battery(celsius: i32, percent: i32, discharging: bool) -> Battery {
-        Battery { celsius: Some(celsius), percent: Some(percent), discharging }
+        Battery { celsius: Some(celsius), percent: Some(percent), discharging, saver: false }
     }
 
     #[test]
@@ -148,6 +163,12 @@ mod tests {
         assert_eq!(next_pause(battery(30, 15, false), &config, None), None);
         assert_eq!(next_pause(battery(30, 20, true), &config, low), low);
         assert_eq!(next_pause(battery(30, 21, true), &config, low), None);
+    }
+
+    #[test]
+    fn follows_battery_saver() {
+        let saver = Battery { saver: true, ..battery(30, 80, false) };
+        assert_eq!(next_pause(saver, &Config::default(), None), Some(Pause::BatterySaver));
     }
 
     #[test]

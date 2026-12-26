@@ -3,5 +3,5 @@ name=Core Task Optimizer
 version=3.0.0
 versionCode=300000
 author=c0d3h01 @ github
-description=A small daemon that keeps the app you are using smooth and background work on efficient cores. Undoes its changes when disabled.
+description=A small daemon that gives the app you are using priority and keeps background work out of its way, all by itself. Undoes its changes when disabled.
 updateJson=https://raw.githubusercontent.com/c0d3h01/CoreTaskOptimizer/refs/heads/main/update.json

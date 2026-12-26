@@ -2,9 +2,12 @@
 //!
 //! How it works: every frame passes through a few system threads. If one of them
 //! waits for a CPU, the frame is late and you see a stutter. A lower "nice"
-//! value makes the kernel pick those threads first. Some display, GPU and touch
+//! value makes the kernel pick those threads first. Some display and touch
 //! drivers have threads that hold up a frame directly; these become real-time,
 //! which means they run ahead of all normal threads.
+//!
+//! AndroidTweaker already sets the priority of `surfaceflinger`, the display
+//! composer and Qualcomm's GPU worker, so they are not listed here.
 //!
 //! In the other direction, storage cleanup and log collectors get less priority,
 //! because nobody waits for them.
@@ -14,7 +17,6 @@
 //! touched, because every app would inherit the change.
 
 use super::{Context, Tweak};
-use crate::config::Mode;
 use crate::process::{self, Thread};
 use crate::sched::{Change, Threads};
 
@@ -39,10 +41,6 @@ const fn rule(kind: Kind, process: &'static str) -> Rule {
 }
 
 const RULES: &[Rule] = &[
-    // Combines the windows of all apps into the final picture.
-    rule(Kind::Interactive, "surfaceflinger"),
-    // Hands that picture to the display.
-    rule(Kind::Interactive, "composer"),
     // Connects apps with system services. Also matches the hw and vnd variants.
     rule(Kind::Interactive, "servicemanager"),
     Rule {
@@ -57,8 +55,14 @@ const RULES: &[Rule] = &[
             "android.fg",
         ],
     },
-    // Qualcomm GPU and display.
-    rule(Kind::Driver, "kgsl_worker_thread"),
+    // Notification shade, status bar and gestures. Android ranks its drawing below
+    // that of apps, although it animates on top of them.
+    Rule {
+        kind: Kind::Interactive,
+        process: "ndroid.systemui", // the last 15 characters
+        threads: &["ndroid.systemui", "RenderThread"],
+    },
+    // Qualcomm display.
     rule(Kind::Driver, "crtc_commit"),
     rule(Kind::Driver, "crtc_event"),
     rule(Kind::Driver, "pp_event"),
@@ -78,18 +82,14 @@ pub struct Services {
 }
 
 fn change_for(kind: Kind, context: &Context) -> Change {
-    let clusters = context.clusters;
-    // Staying on the fast cores costs battery, so only on request.
-    let fast =
-        clusters.filter(|_| context.mode == Mode::Performance).map(|cores| cores.performance);
     match kind {
-        Kind::Interactive => Change { nice: Some(-10), cores: fast, ..Change::default() },
+        Kind::Interactive => Change { nice: Some(-10), ..Change::default() },
         // 16 is what current drivers choose for themselves, and is below the
         // kernel's own critical threads.
-        Kind::Driver => Change { realtime: Some(16), cores: fast, ..Change::default() },
+        Kind::Driver => Change { realtime: Some(16), ..Change::default() },
         Kind::Background => Change {
             nice: Some(5),
-            cores: clusters.map(|cores| cores.efficiency),
+            cores: context.clusters.map(|cores| cores.efficiency),
             idle_io: true,
             ..Change::default()
         },

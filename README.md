@@ -8,11 +8,10 @@ A root module for Android that keeps the app you're using smooth and moves backg
 
 | Tweak | Effect | Source |
 |---|---|---|
-| `services` | Drawing and touch input run before other work; log collectors and storage cleanup run after it | [services.rs](src/tweaks/services.rs) |
-| `foreground` | Game threads of the app on screen stay on the fast cores, starting right after you switch to it | [foreground.rs](src/tweaks/foreground.rs) |
+| `services` | Gestures, the notification shade and touch input run before other work; log collectors and storage cleanup run after it | [services.rs](src/tweaks/services.rs) |
+| `foreground` | Threads that draw the app on screen get a minimum speed; game threads also stay on the fast cores | [foreground.rs](src/tweaks/foreground.rs) |
 | `background_cores` | Background apps stay on the efficient cores | [background_cores.rs](src/tweaks/background_cores.rs) |
 | `cpu_boost` | The CPU speeds up sooner for the app on screen, and later for background work | [cpu_boost.rs](src/tweaks/cpu_boost.rs) |
-| `memory` | Memory settings that suit compressed swap | [memory.rs](src/tweaks/memory.rs) |
 
 Each source file starts with a plain explanation of how the tweak works and where its limits are.
 
@@ -40,29 +39,24 @@ To see what it's doing, press the module's **Action** button. If your root manag
 /data/adb/modules/task_optimizer/task_optimizer status
 ```
 
-## Settings
+## No profiles
 
-Edit `/data/adb/task_optimizer/config.conf`. Changes apply within about 15 seconds, and updates keep your settings.
+There is no mode to choose. The daemon follows what the phone is doing:
 
-| Profile | Use it for |
+| When | What happens |
 |---|---|
-| `battery` | No boosts, only the tweaks that hold background work back |
-| `balanced` | The default: a small boost, and fast cores for games |
-| `performance` | A larger boost, and fast cores for every app on screen and for drawing. Uses more battery |
+| An app is on screen | Its drawing threads speed up |
+| A game is on screen | Its engine threads speed up more and stay on the fast cores |
+| The screen is off | Apps are left alone |
+| The phone is hot, low on battery or in Battery Saver | Boosts pause, and background work is held back more |
 
-You can also turn single tweaks off, and choose at which temperature and charge level boosts pause.
+It reacts to a change of app or screen right away, and to the battery within about 30 seconds.
+
+To turn a tweak off, or to change the temperature and charge level at which boosts pause, edit `/data/adb/task_optimizer/config.conf`. Changes apply within about 15 seconds, and updates keep your settings.
 
 ## With AndroidTweaker
 
-[AndroidTweaker](https://github.com/c0d3h01/AndroidTweaker) covers what this module doesn't: CPU and GPU clocks, charging, display and battery stats. From version 3.6.0 on, with root, the two work as one:
-
-- Applying a profile in the app, by hand or with Smart switching, also sets it here at once. The app's swappiness setting carries over too.
-- The app leaves the settings of every tweak that is `on` here to the daemon, so they don't overwrite each other.
-- Boosts still pause here when the phone is hot or low on battery, whichever profile the app picks.
-
-There is nothing to set up. Turn a tweak off in `config.conf` to give its settings back to the app from the next time you apply a profile.
-
-Other tools can do the same with `task_optimizer set profile=performance`.
+The two don't change the same settings, so you can use both. This module follows the app on screen and places tasks. [AndroidTweaker](https://github.com/c0d3h01/AndroidTweaker) covers what is set once: CPU and GPU clocks, memory, charging, display, and the priority of `surfaceflinger`, the display composer, the GPU worker and the launcher.
 
 ## If something goes wrong
 
