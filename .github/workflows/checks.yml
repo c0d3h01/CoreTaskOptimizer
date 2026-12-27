@@ -47,7 +47,7 @@ jobs:
       - uses: actions/checkout@v7
 
       - name: Check that the tag matches module.prop
-        run: test "$GITHUB_REF_NAME" = "v$(sed -n 's/^version=//p' module.prop)"
+        run: test "$GITHUB_REF_NAME" = "v$(sed -n 's/^version=//p' module/module.prop)"
 
       - uses: actions/download-artifact@v8
         with:

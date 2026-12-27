@@ -94,9 +94,9 @@ package() {
     build_all
     rm -f "$ZIP"
     # An explicit list keeps development files out of the module.
-    zip -qr9 -X "$ZIP" META-INF module.prop skip_mount \
-        customize.sh service.sh action.sh uninstall.sh README.md LICENSE
-    (cd module && zip -qr9 -X "../$ZIP" config.conf)
+    (cd module && zip -qr9 -X "../$ZIP" META-INF module.prop skip_mount config.conf \
+        customize.sh service.sh action.sh uninstall.sh)
+    zip -qr9 -X "$ZIP" README.md LICENSE
     (cd out && zip -qr9 -X "${ZIP#out/}" bin)
     echo "Created $ZIP"
 }
@@ -105,10 +105,10 @@ lint() {
     cargo fmt --check
     cargo clippy --locked --target aarch64-linux-android --all-targets -- -D warnings
     shellcheck build.sh
-    shellcheck -s sh customize.sh service.sh action.sh uninstall.sh
+    shellcheck -s sh module/{customize,service,action,uninstall}.sh
     local version
     version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml)
-    grep -qx "version=$version" module.prop || die "versions in Cargo.toml and module.prop differ"
+    grep -qx "version=$version" module/module.prop || die "versions in Cargo.toml and module.prop differ"
 }
 
 # The code uses Android's kernel interfaces, so the tests run there too.
