@@ -24,8 +24,31 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      # Our own rustup home holds only what we use, so it is small enough to cache.
+      - name: Restore the Rust toolchain
+        id: rust-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/rustup-ci
+          key: rustup-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml') }}
+          restore-keys: rustup-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml') }}-
+
       - name: Install the Rust toolchain
-        run: rustup toolchain install # What rust-toolchain.toml lists
+        id: rust
+        run: |
+          echo "RUSTUP_HOME=$HOME/rustup-ci" >>"$GITHUB_ENV"
+          export RUSTUP_HOME="$HOME/rustup-ci"
+          rustup set profile minimal
+          rustup toolchain install # What rust-toolchain.toml lists
+          echo "key=rustup-$RUNNER_OS-${{ hashFiles('rust-toolchain.toml') }}-$(rustc -V | cut -d' ' -f2)" >>"$GITHUB_OUTPUT"
+
+      # Saved again only when a new Rust version comes out.
+      - name: Save the Rust toolchain
+        if: steps.rust-cache.outputs.cache-matched-key != steps.rust.outputs.key
+        uses: actions/cache/save@v6
+        with:
+          path: ~/rustup-ci
+          key: ${{ steps.rust.outputs.key }}
 
       - name: Lint
         run: ./build.sh lint
