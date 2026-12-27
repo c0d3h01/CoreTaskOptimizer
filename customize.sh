@@ -43,5 +43,16 @@ else
 fi
 rm -f "$MODPATH/config.conf"
 
-ui_print "- Settings: $DATA_DIR/config.conf"
-ui_print "- Reboot to start. The module's Action button shows its status."
+ui_print " "
+ui_print "How to use"
+ui_print "- Reboot to start. Everything then works by itself."
+ui_print "- See what it does: the module's Action button"
+ui_print "- Change settings: $DATA_DIR/config.conf"
+ui_print "- Undo everything: disable the module"
+ui_print " "
+ui_print "Help and support"
+ui_print "- Guide:    github.com/c0d3h01/CoreTaskOptimizer"
+ui_print "- Problems: open an issue there and attach"
+ui_print "  $DATA_DIR/daemon.log"
+ui_print "- News:     t.me/c0d3h01prjkts"
+ui_print "- Sponsor:  github.com/sponsors/c0d3h01"

@@ -7,6 +7,7 @@
 - The threads that draw the app on screen get a minimum speed, and game threads a higher one
 - The notification shade, status bar and gestures are drawn with the same priority as apps
 - Reacts right after you switch apps or turn the screen on or off, instead of at the next check
+- The installer shows how to use the module and where to get help
 
 **Fixed**
 - Threads that a game starts later no longer stay on the fast cores after the game leaves the screen
