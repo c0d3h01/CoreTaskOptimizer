@@ -41,7 +41,7 @@ pub fn run(module_dir: PathBuf) -> Result<(), String> {
     stay_in_background(clusters);
 
     let mut daemon = Daemon::new(clusters);
-    for path in daemon.device.backlight().into_iter().chain([tweaks::TOP_APP]) {
+    for path in daemon.device.backlights().iter().map(String::as_str).chain([tweaks::TOP_APP]) {
         events.watch(path);
     }
     let reason = loop {
@@ -152,7 +152,7 @@ impl Daemon {
             Some(reason) => format!("Boosts:   paused ({reason:?})\n"),
             None => "Boosts:   on\n".to_string(),
         };
-        if !self.device.knows_screen() {
+        if self.device.backlights().is_empty() {
             text += "Screen:   state unknown, assumed on\n";
         }
         text += "\n";

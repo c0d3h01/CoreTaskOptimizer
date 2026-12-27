@@ -33,7 +33,8 @@ struct Battery {
 }
 
 pub struct Device {
-    backlight: Option<String>,
+    /// Foldables have one per screen.
+    backlights: Vec<String>,
     battery: Option<String>,
     checked: Option<Instant>,
     pause: Option<Pause>,
@@ -41,21 +42,17 @@ pub struct Device {
 
 impl Device {
     pub fn detect() -> Self {
-        Self { backlight: find_backlight(), battery: find_battery(), checked: None, pause: None }
+        Self { backlights: find_backlights(), battery: find_battery(), checked: None, pause: None }
     }
 
     /// Assumes the screen is on if the device doesn't tell.
     pub fn screen_on(&self) -> bool {
-        self.backlight.as_deref().and_then(read).is_none_or(|brightness| brightness != "0")
+        any_lit(&self.backlights.iter().filter_map(|path| read(path)).collect::<Vec<_>>())
     }
 
-    /// The file that holds the brightness of the screen.
-    pub fn backlight(&self) -> Option<&str> {
-        self.backlight.as_deref()
-    }
-
-    pub fn knows_screen(&self) -> bool {
-        self.backlight.is_some()
+    /// The files that hold the brightness of each screen. Empty if there are none.
+    pub fn backlights(&self) -> &[String] {
+        &self.backlights
     }
 
     /// Why boosts are paused, as of the last check.
@@ -120,13 +117,21 @@ fn run_briefly(command: &[&str]) -> io::Result<Output> {
     Command::new("/system/bin/timeout").args(["-s", "KILL", "2"]).args(command).output()
 }
 
-fn find_backlight() -> Option<String> {
+fn any_lit(brightness: &[String]) -> bool {
+    brightness.is_empty() || brightness.iter().any(|value| value != "0")
+}
+
+fn find_backlights() -> Vec<String> {
     let panels = fs::read_dir("/sys/class/backlight").ok().into_iter().flatten().flatten();
-    panels
-        .map(|panel| format!("{}/brightness", panel.path().display()))
+    let mut paths: Vec<String> =
+        panels.map(|panel| format!("{}/brightness", panel.path().display())).collect();
+    paths.retain(|path| read(path).is_some());
+    if paths.is_empty() {
         // Older devices expose the screen as an LED.
-        .chain(["/sys/class/leds/lcd-backlight/brightness".to_string()])
-        .find(|path| read(path).is_some())
+        let led = "/sys/class/leds/lcd-backlight/brightness".to_string();
+        paths.extend(read(&led).is_some().then_some(led));
+    }
+    paths
 }
 
 fn find_battery() -> Option<String> {
@@ -178,6 +183,17 @@ mod tests {
     #[test]
     fn unknown_battery_never_pauses() {
         assert_eq!(next_pause(Battery::default(), &Config::default(), None), None);
+    }
+
+    #[test]
+    fn one_lit_screen_is_enough() {
+        let lit =
+            |values: &[&str]| any_lit(&values.iter().map(|v| v.to_string()).collect::<Vec<_>>());
+        assert!(lit(&["0", "120"]));
+        assert!(lit(&["120", "0"]));
+        assert!(!lit(&["0", "0"]));
+        // Unknown counts as on.
+        assert!(lit(&[]));
     }
 
     #[cfg(target_os = "android")]
