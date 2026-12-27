@@ -42,7 +42,7 @@ fn write(path: &str, value: &str) -> std::io::Result<()> {
 impl Tunables {
     /// Number of files currently holding our value.
     pub fn active(&self) -> usize {
-        self.entries.values().filter(|entry| !entry.given_up).count()
+        self.entries.values().filter(|entry| !entry.given_up && !entry.requested.is_empty()).count()
     }
 
     /// Sets the file to what `decide` returns, or restores it for `None`. `decide`
@@ -166,8 +166,10 @@ mod tests {
         let mut tunables = Tunables::default();
         set(&mut tunables, &path, "99");
         assert_eq!(read(&path).unwrap(), "99");
+        assert_eq!(tunables.active(), 1);
         assert_eq!(original(&mut tunables, &path), "60");
         assert_eq!(read(&path).unwrap(), "60");
+        assert_eq!(tunables.active(), 0);
         tunables.restore_all();
         assert_eq!(read(&path).unwrap(), "60");
         fs::remove_file(path).unwrap();
