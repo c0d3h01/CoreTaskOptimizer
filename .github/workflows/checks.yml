@@ -4,12 +4,19 @@ on:
   push:
     branches: [main]
     tags: ["v*"]
+    paths-ignore: ["**.md", update.json, .github/FUNDING.yml]
   pull_request:
     branches: [main]
+    paths-ignore: ["**.md", update.json, .github/FUNDING.yml]
   workflow_dispatch:
 
 permissions:
   contents: read
+
+# A newer push to a pull request replaces the run that is still going.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   build:
