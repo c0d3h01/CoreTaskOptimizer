@@ -94,8 +94,9 @@ package() {
     build_all
     rm -f "$ZIP"
     # An explicit list keeps development files out of the module.
-    zip -qr9 -X "$ZIP" META-INF module.prop skip_mount config.conf \
+    zip -qr9 -X "$ZIP" META-INF module.prop skip_mount \
         customize.sh service.sh action.sh uninstall.sh README.md LICENSE
+    (cd module && zip -qr9 -X "../$ZIP" config.conf)
     (cd out && zip -qr9 -X "${ZIP#out/}" bin)
     echo "Created $ZIP"
 }

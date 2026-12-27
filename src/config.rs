@@ -125,7 +125,7 @@ mod tests {
 
     #[test]
     fn shipped_config_is_valid_and_matches_the_defaults() {
-        let (config, problems) = parse(include_str!("../config.conf"));
+        let (config, problems) = parse(include_str!("../module/config.conf"));
         assert_eq!(config, Config::default());
         assert!(problems.is_empty(), "{problems:?}");
     }
