@@ -1,37 +1,33 @@
 # Core Task Optimizer
 
-A root module for Android that keeps the app you're using smooth and moves background work out of its way. A small Rust daemon does the work, and puts everything back when you disable the module.
+[![Release](https://img.shields.io/github/v/release/c0d3h01/CoreTaskOptimizer?label=release)](https://github.com/c0d3h01/CoreTaskOptimizer/releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/c0d3h01/CoreTaskOptimizer/total)](https://github.com/c0d3h01/CoreTaskOptimizer/releases)
+[![Build](https://img.shields.io/github/actions/workflow/status/c0d3h01/CoreTaskOptimizer/checks.yml?branch=main)](https://github.com/c0d3h01/CoreTaskOptimizer/actions/workflows/checks.yml)
+[![License](https://img.shields.io/github/license/c0d3h01/CoreTaskOptimizer)](LICENSE)
+[![Telegram](https://img.shields.io/badge/Telegram-channel-26A5E4?logo=telegram&logoColor=white)](https://t.me/c0d3h01prjkts)
+[![Sponsor](https://img.shields.io/badge/Sponsor-GitHub-EA4AAA?logo=githubsponsors&logoColor=white)](https://github.com/sponsors/c0d3h01)
 
-[Download](https://github.com/c0d3h01/CoreTaskOptimizer/releases/latest) · [Changelog](CHANGELOG.md) · [Telegram](https://t.me/c0d3h01prjkts)
+A root module for Android that keeps the app you're using smooth and moves background work out of its way.
 
-## What it does
+- **Automatic.** There are no profiles to choose. It follows the app on screen, the temperature and the battery.
+- **Reversible.** It saves each original value before changing it, and puts it back when you disable the module.
+- **Careful.** It skips what your device doesn't support, and never touches CPU frequency limits, thermal protection, the low memory killer or SELinux.
 
-| Tweak | Effect | Source |
-|---|---|---|
-| `services` | Gestures, the notification shade and touch input run before other work; log collectors and storage cleanup run after it | [services.rs](src/tweaks/services.rs) |
-| `foreground` | Threads that draw the app on screen get a minimum speed; game threads also stay on the fast cores | [foreground.rs](src/tweaks/foreground.rs) |
-| `background_cores` | Background apps stay on the efficient cores | [background_cores.rs](src/tweaks/background_cores.rs) |
-| `cpu_boost` | The CPU speeds up sooner for the app on screen, and later for background work | [cpu_boost.rs](src/tweaks/cpu_boost.rs) |
-
-Each source file starts with a plain explanation of how the tweak works and where its limits are.
-
-The daemon checks what your device supports and skips the rest. It saves each original value before changing it, and if a vendor service keeps changing a setting back, it leaves that setting alone. It doesn't touch CPU frequency limits, thermal protection, the low memory killer or SELinux.
+**Contents:** [Install](#install) · [Settings](#settings) · [Troubleshooting](#troubleshooting) · [How it works](#how-it-works) · [Build](#build) · [Contribute](#contribute)
 
 ## Install
 
-The same zip works with every supported root manager:
+You need a rooted phone with one of these root managers. The same zip works with all of them.
 
-| Root manager | Tested with |
+| Root manager | Tested version |
 |---|---|
-| Magisk 20.4+ | 31.1 |
+| Magisk 20.4 or later | 31.1 |
 | KernelSU | 3.3.2 |
 | APatch | 11307 |
 
-These tests ran on an Android 13 emulator (64-bit ARM). The zip also contains builds for 32-bit ARM and x86.
-
 1. Download the zip from the [latest release](https://github.com/c0d3h01/CoreTaskOptimizer/releases/latest).
-2. In your root manager, install it from storage under **Modules**.
-3. Reboot. The daemon starts about 30 seconds after the phone has booted.
+2. In your root manager, open **Modules** and install the zip from storage.
+3. Reboot. The module starts about 30 seconds after the phone has booted.
 
 To see what it's doing, press the module's **Action** button. If your root manager has none, run this as root:
 
@@ -39,31 +35,62 @@ To see what it's doing, press the module's **Action** button. If your root manag
 /data/adb/modules/task_optimizer/task_optimizer status
 ```
 
-## No profiles
+## Settings
 
-There is no mode to choose. The daemon follows what the phone is doing:
+Everything works without changing anything. To turn a part off or move a limit, edit `/data/adb/task_optimizer/config.conf`:
 
-| When | What happens |
-|---|---|
-| An app is on screen | Its drawing threads speed up |
-| A game is on screen | Its engine threads speed up more and stay on the fast cores |
-| The screen is off | Apps are left alone |
-| The phone is hot, low on battery or in Battery Saver | Boosts pause, and background work is held back more |
+| Setting | Default | Meaning |
+|---|---|---|
+| `services` | `on` | Touch and gestures run first |
+| `foreground` | `on` | Speed up the app on screen |
+| `background_cores` | `on` | Keep background apps on the efficient cores |
+| `cpu_boost` | `on` | Speed the CPU up sooner for the app on screen |
+| `hot_battery` | `43` | Pause boosts at this battery temperature, in °C (30–60) |
+| `low_battery` | `15` | Pause boosts at this charge, in percent, unless charging (0–100) |
 
-It reacts to a change of app or screen right away, and to the battery within about 30 seconds.
+Changes apply within about 15 seconds. Updates keep your settings.
 
-To turn a tweak off, or to change the temperature and charge level at which boosts pause, edit `/data/adb/task_optimizer/config.conf`. Changes apply within about 15 seconds, and updates keep your settings.
+## Troubleshooting
 
-## With AndroidTweaker
+**Something feels wrong?** Disable the module in your root manager. It restores the original settings within about 15 seconds, without a reboot.
 
-The two don't change the same settings, so you can use both. This module follows the app on screen and places tasks. [AndroidTweaker](https://github.com/c0d3h01/AndroidTweaker) covers what is set once: CPU and GPU clocks, memory, charging, display, and the priority of `surfaceflinger`, the display composer, the GPU worker and the launcher.
+**Phone unstable?** Changing how the kernel schedules work can do that on some devices. Disable the module and reboot: no change survives that.
 
-## If something goes wrong
+**Reporting a problem?** Open an [issue](https://github.com/c0d3h01/CoreTaskOptimizer/issues) and attach `/data/adb/task_optimizer/daemon.log`.
 
-Disable the module in your root manager. The daemon notices within about 15 seconds and restores the original settings. The log is `/data/adb/task_optimizer/daemon.log`; please attach it when you open an issue.
+**Using AndroidTweaker too?** That's fine, the two don't change the same settings. This module follows the app on screen. [AndroidTweaker](https://github.com/c0d3h01/AndroidTweaker) covers what is set once, such as clocks, memory, charging and display.
 
-> [!WARNING]
-> Changing how the kernel schedules work can make some devices unstable. All changes are gone after a reboot with the module disabled.
+## How it works
+
+A small Rust daemon sleeps most of the time. It wakes when you switch apps or turn the screen on or off, and at regular intervals to catch anything it missed.
+
+```mermaid
+flowchart LR
+    wake(["App or screen changes,<br/>or time is up"]) --> check{"What is the<br/>phone doing?"}
+    check -- "App on screen" --> app["Speed up the threads that draw it"]
+    check -- "Game on screen" --> game["Speed up its engine more,<br/>keep it on the fast cores"]
+    check -- "Screen off" --> off["Leave apps alone"]
+    check -- "Hot, low battery<br/>or Battery Saver" --> pause["Pause boosts, hold<br/>background work back more"]
+    check -- "Module disabled" --> restore["Restore the original<br/>settings and stop"]
+```
+
+In every case but the last, touch and gestures go first and background apps stay on the efficient cores.
+
+The work is split into four tweaks. Each source file starts with a plain explanation of how it works and where its limits are.
+
+| Tweak | What it changes | Source |
+|---|---|---|
+| `services` | Gestures, the notification shade and touch input run before other work. Log collectors and storage cleanup run after it. | [services.rs](src/tweaks/services.rs) |
+| `foreground` | Threads that draw the app on screen get a minimum speed. Game threads get a higher one and stay on the fast cores. | [foreground.rs](src/tweaks/foreground.rs) |
+| `background_cores` | The background group loses access to the fast cores. | [background_cores.rs](src/tweaks/background_cores.rs) |
+| `cpu_boost` | The CPU speeds up sooner for the app on screen, and later for background work. | [cpu_boost.rs](src/tweaks/cpu_boost.rs) |
+
+Good to know:
+
+- **Timing:** it reacts to a change of app or screen right away, and to the battery within about 30 seconds.
+- **Vendor services:** if one keeps changing a setting back, the daemon leaves that setting alone.
+- **Kernel support:** minimum speeds need Linux 5.3 or later, and `cpu_boost` needs `uclamp`. Without them, those parts are skipped.
+- **Similar cores:** if all cores are about equally fast, no work is moved between them.
 
 ## Build
 
@@ -76,10 +103,12 @@ rustup toolchain install   # once, installs what rust-toolchain.toml lists
 ./build.sh test            # unit tests on a connected device or emulator
 ```
 
-[`src/main.rs`](src/main.rs) lists the source files and [`src/tweaks/mod.rs`](src/tweaks/mod.rs) explains how to add a tweak. Open an issue before a large change, and test on a real device.
+The zip contains builds for 64-bit and 32-bit ARM and x86. The versions above were tested on an Android 13 emulator with 64-bit ARM.
 
-To release, set the same version in `Cargo.toml` and `module.prop`, raise `versionCode`, update `CHANGELOG.md` and push a matching `v*` tag. CI then drafts a release with the zip. After publishing it, point `update.json` at the new zip.
+## Contribute
+
+Start with [`src/main.rs`](src/main.rs), which lists the source files. [`src/tweaks/mod.rs`](src/tweaks/mod.rs) explains how to add a tweak. Open an issue before a large change, and test on a real device.
 
 ## License
 
-[MIT](LICENSE)
+[MIT](LICENSE) · [Changelog](CHANGELOG.md)
