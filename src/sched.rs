@@ -105,7 +105,7 @@ impl Threads {
                 record.adjust_nice(thread);
             }
             Some(_) => {
-                self.release(thread);
+                self.release(thread, online);
                 // Compare with the restored settings, not the changed ones.
                 if let Some(restored) = Thread::read(thread.id) {
                     self.apply_new(&restored, change, online);
@@ -118,11 +118,20 @@ impl Threads {
         }
     }
 
-    /// Undoes our change to a thread, if there is one, and forgets it.
-    pub fn release(&mut self, thread: &Thread) {
-        let record = self.records.remove(&thread.id);
-        if let Some(record) = record.filter(|record| record.start_time == thread.start_time) {
-            record.restore(thread.id);
+    /// Undoes our change to a thread, if there is one, and forgets it. Cores and a
+    /// minimum speed that the app picked since then stay.
+    pub fn release(&mut self, thread: &Thread, online: &Online) {
+        let id = thread.id;
+        let record = self.records.remove(&id);
+        if let Some(mut record) = record.filter(|record| record.start_time == thread.start_time) {
+            record.restricted &= record
+                .requested
+                .cores
+                .zip(affinity(id).ok())
+                .is_some_and(|(ours, actual)| is_our_limit(ours, actual, online.get()));
+            let speed = record.requested.min_speed.map(speed_units);
+            record.min_speed = record.min_speed.filter(|_| min_speed(id).ok() == speed);
+            record.restore(id);
         }
     }
 
@@ -438,15 +447,40 @@ mod tests {
             let mut threads = Threads::default();
 
             threads.apply(&thread, change, &Online::default());
-            threads.release(&thread);
+            threads.release(&thread, &Online::default());
             assert_eq!(affinity(id).unwrap(), all);
             assert_eq!(threads.len(), 0);
 
             // Same ID, but another thread: forget the record and change nothing.
             threads.apply(&thread, change, &Online::default());
-            threads.release(&Thread { start_time: thread.start_time + 1, ..thread.clone() });
+            let other = Thread { start_time: thread.start_time + 1, ..thread.clone() };
+            threads.release(&other, &Online::default());
             assert_eq!(affinity(id).unwrap(), one);
             assert_eq!(threads.len(), 0);
+        })
+        .join()
+        .unwrap();
+    }
+
+    #[test]
+    fn release_keeps_what_the_thread_chose_since() {
+        // A thread of its own, so that other tests keep theirs.
+        std::thread::spawn(|| {
+            let id = unsafe { libc::syscall(libc::SYS_gettid) } as pid_t;
+            let thread = Thread::read(id).unwrap();
+            let all = affinity(id).unwrap().0;
+            let (ours, chosen) = (CpuSet(1 << all.trailing_zeros()), CpuSet(all & (all - 1)));
+            let change = Change { cores: Some(ours), min_speed: Some(20), ..Change::default() };
+            let mut threads = Threads::default();
+            threads.apply(&thread, change, &Online::default());
+
+            set_affinity(id, chosen).unwrap();
+            // Needs root; without it the speed stays as it was.
+            let _ = set_min_speed(id, 100);
+            let speed = min_speed(id).ok();
+            threads.release(&thread, &Online::default());
+            assert_eq!(affinity(id).unwrap(), chosen);
+            assert_eq!(min_speed(id).ok(), speed);
         })
         .join()
         .unwrap();

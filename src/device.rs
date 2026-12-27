@@ -1,8 +1,8 @@
 //! Screen, battery and temperature: when to boost, and when to hold back.
 
 use std::fs;
-use std::io;
-use std::process::{Command, Output};
+use std::io::Read;
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use crate::config::Config;
@@ -108,13 +108,28 @@ fn next_pause(battery: Battery, config: &Config, current: Option<Pause>) -> Opti
 /// Asks Android, which has no file for it.
 fn battery_saver() -> bool {
     run_briefly(&["/system/bin/cmd", "settings", "get", "global", "low_power"])
-        .is_ok_and(|output| output.stdout.trim_ascii() == b"1")
+        .is_some_and(|output| output.trim_ascii() == b"1")
 }
 
-/// Ends the command after 2 seconds, so that we never wait for a system that hangs.
-fn run_briefly(command: &[&str]) -> io::Result<Output> {
+/// Returns the start of what a command prints. Ends it after 2 seconds, so that we
+/// never wait for a system that hangs.
+fn run_briefly(command: &[&str]) -> Option<Vec<u8>> {
     // Commands inherit the signals we block, and only KILL can't be blocked.
-    Command::new("/system/bin/timeout").args(["-s", "KILL", "2"]).args(command).output()
+    let mut child = Command::new("/system/bin/timeout")
+        .args(["-s", "KILL", "2"])
+        .args(command)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    if !child.wait().ok()?.success() {
+        return None;
+    }
+    // Not until the end: `cmd` shares its output with Android, which may keep it open.
+    let mut buffer = [0; 64];
+    let length = child.stdout?.read(&mut buffer).ok()?;
+    Some(buffer[..length].to_vec())
 }
 
 fn any_lit(brightness: &[String]) -> bool {
@@ -202,7 +217,18 @@ mod tests {
         // Blocks signals like the daemon does; commands inherit that.
         let _events = crate::events::Events::new().unwrap();
         let start = Instant::now();
-        run_briefly(&["/system/bin/sleep", "10"]).unwrap();
+        assert_eq!(run_briefly(&["/system/bin/sleep", "10"]), None);
+        assert!(start.elapsed() < Duration::from_secs(5));
+    }
+
+    #[cfg(target_os = "android")]
+    #[test]
+    fn an_open_pipe_does_not_keep_us_waiting() {
+        // Android's `cmd` hands its output to system_server, which can outlive it.
+        let start = Instant::now();
+        assert_eq!(run_briefly(&["/system/bin/sh", "-c", "setsid sleep 8 & sleep 8"]), None);
+        let answer = run_briefly(&["/system/bin/sh", "-c", "setsid sleep 8 & echo 1"]);
+        assert_eq!(answer.as_deref(), Some(&b"1\n"[..]));
         assert!(start.elapsed() < Duration::from_secs(5));
     }
 }

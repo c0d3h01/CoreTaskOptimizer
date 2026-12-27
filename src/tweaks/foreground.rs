@@ -162,7 +162,7 @@ impl Tweak for Foreground {
                     Some(change) => app.threads.apply(&thread, change, &context.online),
                     None => {
                         // It may have had its parent's name when we first saw it.
-                        app.threads.release(&thread);
+                        app.threads.release(&thread, &context.online);
                         app.threads.drop_inherited(&thread, &context.online);
                     }
                 }
