@@ -71,7 +71,7 @@ impl Record {
             let _ = set_affinity(id, CpuSet(u64::MAX));
         }
         if let Some(priority) = self.io_priority {
-            let _ = set_io_priority(id, priority);
+            let _ = set_io_priority(id, writable_io_priority(priority));
         }
         if let Some(speed) = self.min_speed {
             let _ = set_min_speed(id, speed);
@@ -230,6 +230,16 @@ fn is_stronger(wanted: i32, current: i32) -> bool {
 
 const IO_WHO_PROCESS: c_int = 1;
 const IO_CLASS_IDLE: c_int = 3 << 13;
+
+/// Kernels before 5.15 report a level for threads without a class, but refuse to
+/// take it back.
+fn writable_io_priority(priority: c_int) -> c_int {
+    if priority >> 13 == 0 {
+        0
+    } else {
+        priority
+    }
+}
 
 fn check(result: c_long) -> io::Result<c_long> {
     if result < 0 {
@@ -440,5 +450,13 @@ mod tests {
         })
         .join()
         .unwrap();
+    }
+
+    #[test]
+    fn io_priority_without_a_class_has_no_level() {
+        assert_eq!(writable_io_priority(4), 0);
+        assert_eq!(writable_io_priority(0), 0);
+        let best_effort = (2 << 13) | 4;
+        assert_eq!(writable_io_priority(best_effort), best_effort);
     }
 }

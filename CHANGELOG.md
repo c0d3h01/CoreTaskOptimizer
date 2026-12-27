@@ -11,6 +11,7 @@
 **Fixed**
 - Threads that a game starts later no longer stay on the fast cores after the game leaves the screen
 - On phones with two screens, boosts work whichever screen is on
+- Log collectors get their original storage priority back on older kernels
 
 **Changed**
 - Each check makes about half as many system calls
