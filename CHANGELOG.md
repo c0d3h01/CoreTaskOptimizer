@@ -19,6 +19,7 @@
 
 **Removed**
 - The `profile` setting, which is now ignored
+- The rule for FocalTech touchscreens, which had no effect
 - Everything that AndroidTweaker already does, so that the two never change the same setting: the `memory` tweak, `schedtune` boosts on older kernels, and the priority of `surfaceflinger`, the display composer and Qualcomm's GPU worker
 
 ## 3.0.0 (2026-12-22)

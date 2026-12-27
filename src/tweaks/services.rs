@@ -66,8 +66,7 @@ const RULES: &[Rule] = &[
     rule(Kind::Driver, "crtc_commit"),
     rule(Kind::Driver, "crtc_event"),
     rule(Kind::Driver, "pp_event"),
-    // FocalTech and Novatek touchscreens.
-    rule(Kind::Driver, "fts_wq"),
+    // Novatek touchscreens.
     rule(Kind::Driver, "nvt_ts_work"),
     // Storage cleanup, Wi-Fi logs, usage statistics and tracing.
     rule(Kind::Background, "f2fs_gc"),
