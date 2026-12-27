@@ -23,7 +23,7 @@ use std::fs;
 use libc::pid_t;
 
 use super::{Context, Tweak, TOP_APP};
-use crate::cpu::CpuSet;
+use crate::cpu::{CpuSet, Online};
 use crate::process::{self, Thread};
 use crate::sched::{self, Change, Threads};
 
@@ -68,10 +68,11 @@ struct App {
 
 impl App {
     fn revert(&mut self, pid: pid_t) {
+        let online = Online::default();
         // Threads that ours started since the last round.
         for id in process::thread_ids(pid).into_iter().filter(|id| !self.seen.contains(id)) {
             if let Some(thread) = Thread::read(id) {
-                self.threads.drop_inherited(&thread);
+                self.threads.drop_inherited(&thread, &online);
             }
         }
         self.threads.revert_all();
@@ -159,7 +160,7 @@ impl Tweak for Foreground {
                 };
                 match change_for(pid, &thread, fast) {
                     Some(change) => app.threads.apply(&thread, change, &context.online),
-                    None => app.threads.drop_inherited(&thread),
+                    None => app.threads.drop_inherited(&thread, &context.online),
                 }
             }
         }

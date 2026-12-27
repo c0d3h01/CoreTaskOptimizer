@@ -114,7 +114,7 @@ impl Threads {
                 }
             }
             None => {
-                self.drop_inherited(thread);
+                self.drop_inherited(thread, online);
                 self.apply_new(thread, change, online);
             }
         }
@@ -122,7 +122,7 @@ impl Threads {
 
     /// Lifts limits from a thread that got them only because one of ours started it:
     /// the kernel copies cores and minimum speed to new threads.
-    pub fn drop_inherited(&self, thread: &Thread) {
+    pub fn drop_inherited(&self, thread: &Thread, online: &Online) {
         let id = thread.id;
         let mut parents =
             self.records.values().filter(|record| record.changed <= thread.start_time).peekable();
@@ -132,7 +132,10 @@ impl Threads {
         let (cores, speed) = (affinity(id).ok(), min_speed(id).ok());
         let (mut same_cores, mut same_speed) = (false, false);
         for parent in parents {
-            same_cores |= parent.restricted && parent.requested.cores == cores;
+            same_cores |= parent.restricted
+                && parent.requested.cores.zip(cores).is_some_and(|(requested, actual)| {
+                    is_our_limit(requested, actual, online.get())
+                });
             same_speed |=
                 parent.min_speed.is_some() && parent.requested.min_speed.map(speed_units) == speed;
         }
@@ -203,6 +206,12 @@ impl Threads {
     pub fn remove_exited(&mut self) {
         self.records.retain(|&id, record| std::mem::take(&mut record.seen) || record.is_alive(id));
     }
+}
+
+/// Whether a thread that may use `actual` has the limit `requested`. The kernel
+/// leaves out cores that are offline when it reports `actual`.
+fn is_our_limit(requested: CpuSet, actual: CpuSet, online: Option<CpuSet>) -> bool {
+    actual == online.map_or(requested, |online| requested.intersect(online))
 }
 
 fn is_stronger(wanted: i32, current: i32) -> bool {
@@ -337,6 +346,19 @@ mod tests {
     }
 
     #[test]
+    fn recognizes_our_limit_while_cores_are_offline() {
+        let (ours, without_7) = (CpuSet(0xf0), CpuSet(0x70));
+        assert!(is_our_limit(ours, ours, Some(CpuSet(0xff))));
+        assert!(is_our_limit(ours, without_7, Some(CpuSet(0x7f))));
+        // Picked by the app itself.
+        assert!(!is_our_limit(ours, without_7, Some(CpuSet(0xff))));
+        assert!(!is_our_limit(ours, CpuSet(0x10), Some(CpuSet(0x7f))));
+        // Without the list of online cores, only an exact match counts.
+        assert!(is_our_limit(ours, ours, None));
+        assert!(!is_our_limit(ours, without_7, None));
+    }
+
+    #[test]
     fn restores_a_changed_thread() {
         // Lowering our own priority needs no root.
         let id = unsafe { libc::syscall(libc::SYS_gettid) } as pid_t;
@@ -373,7 +395,7 @@ mod tests {
             let child = std::thread::spawn(move || {
                 assert_eq!(affinity(id()).unwrap(), one);
                 assert_eq!(min_speed(id()).unwrap_or(0), changed);
-                threads.drop_inherited(&Thread::read(id()).unwrap());
+                threads.drop_inherited(&Thread::read(id()).unwrap(), &Online::default());
                 assert_eq!(affinity(id()).unwrap(), all);
                 assert_eq!(min_speed(id()).unwrap_or(0), 0);
                 threads
