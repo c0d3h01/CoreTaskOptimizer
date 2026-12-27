@@ -1,7 +1,8 @@
 //! Screen, battery and temperature: when to boost, and when to hold back.
 
 use std::fs;
-use std::process::Command;
+use std::io;
+use std::process::{Command, Output};
 use std::time::{Duration, Instant};
 
 use crate::config::Config;
@@ -107,13 +108,16 @@ fn next_pause(battery: Battery, config: &Config, current: Option<Pause>) -> Opti
     }
 }
 
-/// Asks Android, which has no file for it. `timeout` keeps us from waiting for a
-/// system that hangs.
+/// Asks Android, which has no file for it.
 fn battery_saver() -> bool {
-    Command::new("/system/bin/timeout")
-        .args(["2", "/system/bin/cmd", "settings", "get", "global", "low_power"])
-        .output()
+    run_briefly(&["/system/bin/cmd", "settings", "get", "global", "low_power"])
         .is_ok_and(|output| output.stdout.trim_ascii() == b"1")
+}
+
+/// Ends the command after 2 seconds, so that we never wait for a system that hangs.
+fn run_briefly(command: &[&str]) -> io::Result<Output> {
+    // Commands inherit the signals we block, and only KILL can't be blocked.
+    Command::new("/system/bin/timeout").args(["-s", "KILL", "2"]).args(command).output()
 }
 
 fn find_backlight() -> Option<String> {
@@ -174,5 +178,15 @@ mod tests {
     #[test]
     fn unknown_battery_never_pauses() {
         assert_eq!(next_pause(Battery::default(), &Config::default(), None), None);
+    }
+
+    #[cfg(target_os = "android")]
+    #[test]
+    fn a_hanging_command_is_ended() {
+        // Blocks signals like the daemon does; commands inherit that.
+        let _events = crate::events::Events::new().unwrap();
+        let start = Instant::now();
+        run_briefly(&["/system/bin/sleep", "10"]).unwrap();
+        assert!(start.elapsed() < Duration::from_secs(5));
     }
 }
