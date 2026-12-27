@@ -105,9 +105,7 @@ impl Threads {
                 record.adjust_nice(thread);
             }
             Some(_) => {
-                if let Some(record) = self.records.remove(&thread.id) {
-                    record.restore(thread.id);
-                }
+                self.release(thread);
                 // Compare with the restored settings, not the changed ones.
                 if let Some(restored) = Thread::read(thread.id) {
                     self.apply_new(&restored, change, online);
@@ -117,6 +115,14 @@ impl Threads {
                 self.drop_inherited(thread, online);
                 self.apply_new(thread, change, online);
             }
+        }
+    }
+
+    /// Undoes our change to a thread, if there is one, and forgets it.
+    pub fn release(&mut self, thread: &Thread) {
+        let record = self.records.remove(&thread.id);
+        if let Some(record) = record.filter(|record| record.start_time == thread.start_time) {
+            record.restore(thread.id);
         }
     }
 
@@ -405,6 +411,32 @@ mod tests {
             threads.revert_all();
             assert_eq!(affinity(id()).unwrap(), all);
             assert_eq!(min_speed(id()).unwrap_or(0), 0);
+        })
+        .join()
+        .unwrap();
+    }
+
+    #[test]
+    fn releases_only_the_thread_it_changed() {
+        // A thread of its own, so that other tests keep theirs.
+        std::thread::spawn(|| {
+            let id = unsafe { libc::syscall(libc::SYS_gettid) } as pid_t;
+            let thread = Thread::read(id).unwrap();
+            let all = affinity(id).unwrap();
+            let one = CpuSet(1 << all.0.trailing_zeros());
+            let change = Change { cores: Some(one), ..Change::default() };
+            let mut threads = Threads::default();
+
+            threads.apply(&thread, change, &Online::default());
+            threads.release(&thread);
+            assert_eq!(affinity(id).unwrap(), all);
+            assert_eq!(threads.len(), 0);
+
+            // Same ID, but another thread: forget the record and change nothing.
+            threads.apply(&thread, change, &Online::default());
+            threads.release(&Thread { start_time: thread.start_time + 1, ..thread.clone() });
+            assert_eq!(affinity(id).unwrap(), one);
+            assert_eq!(threads.len(), 0);
         })
         .join()
         .unwrap();

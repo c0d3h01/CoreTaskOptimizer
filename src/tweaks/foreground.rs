@@ -160,7 +160,11 @@ impl Tweak for Foreground {
                 };
                 match change_for(pid, &thread, fast) {
                     Some(change) => app.threads.apply(&thread, change, &context.online),
-                    None => app.threads.drop_inherited(&thread, &context.online),
+                    None => {
+                        // It may have had its parent's name when we first saw it.
+                        app.threads.release(&thread);
+                        app.threads.drop_inherited(&thread, &context.online);
+                    }
                 }
             }
         }
