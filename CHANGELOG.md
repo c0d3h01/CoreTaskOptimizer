@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 3.1.0 (2026-12-27)
 
 **New**
 - No more profiles: the daemon decides by itself when to boost. It also pauses boosts while Android's Battery Saver is on
