@@ -98,10 +98,12 @@ You need [rustup](https://rustup.rs) and the Android NDK. The script finds an ND
 
 ```sh
 rustup toolchain install   # once, installs what rust-toolchain.toml lists
-./build.sh package         # all ABIs, creates out/CoreTaskOptimizer.zip
-./build.sh lint            # formatting, Clippy and shellcheck
-./build.sh test            # unit tests on a connected device or emulator
+make package               # all ABIs, creates out/CoreTaskOptimizer.zip
+make check                 # lint, then unit tests on a connected device or emulator
+make install               # package and install on a connected rooted device
 ```
+
+Run `make` to see every command. Without `make`, `./build.sh help` lists the build commands.
 
 The zip contains builds for 64-bit and 32-bit ARM and x86. The versions above were tested on an Android 13 emulator with 64-bit ARM.
 
