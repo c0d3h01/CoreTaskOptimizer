@@ -110,6 +110,28 @@ fn next_pause(battery: Battery, config: &Config, current: Option<Pause>) -> Opti
     }
 }
 
+/// What a bug report needs to name: phone, Android version, kernel and root manager.
+pub fn describe() -> String {
+    let property = |name| {
+        let value = run_briefly(&["/system/bin/getprop", name]).unwrap_or_default();
+        String::from_utf8_lossy(&value).trim().to_string()
+    };
+    // KernelSU and APatch tell their scripts, which start the daemon.
+    let set = |name| std::env::var_os(name).is_some_and(|value| value == "true");
+    let root = match () {
+        _ if set("APATCH") => "APatch",
+        _ if set("KSU") => "KernelSU",
+        _ => "Magisk or other",
+    };
+    format!(
+        "{} {}, Android {}, kernel {}, root: {root}",
+        property("ro.product.manufacturer"),
+        property("ro.product.model"),
+        property("ro.build.version.release"),
+        read("/proc/sys/kernel/osrelease").unwrap_or_default(),
+    )
+}
+
 /// Asks Android, which has no file for it.
 fn battery_saver() -> bool {
     run_briefly(&["/system/bin/cmd", "settings", "get", "global", "low_power"])
