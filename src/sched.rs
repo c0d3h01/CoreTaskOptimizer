@@ -58,6 +58,16 @@ impl Record {
         }
     }
 
+    /// Forgets limits that the thread has replaced with its own since we set them.
+    fn keep_choices(&mut self, id: pid_t, online: &Online) {
+        self.restricted = self.restricted
+            && self
+                .requested
+                .cores
+                .zip(affinity(id).ok())
+                .is_some_and(|(ours, actual)| is_our_limit(ours, actual, online.get()));
+    }
+
     /// Puts the original values back. The caller knows that `id` is still this thread.
     fn restore(self, id: pid_t) {
         if let Some(policy) = self.policy {
@@ -74,7 +84,10 @@ impl Record {
             let _ = set_io_priority(id, writable_io_priority(priority));
         }
         if let Some(speed) = self.min_speed {
-            let _ = set_min_speed(id, speed);
+            // Unless something else picked another one since.
+            if min_speed(id).ok() == self.requested.min_speed.map(speed_units) {
+                let _ = set_min_speed(id, speed);
+            }
         }
     }
 }
@@ -113,7 +126,10 @@ impl Threads {
             }
             None => {
                 self.drop_inherited(thread, online);
-                self.apply_new(thread, change, online);
+                // Its own settings, not the inherited ones, are what we go back to.
+                if let Some(thread) = Thread::read(thread.id) {
+                    self.apply_new(&thread, change, online);
+                }
             }
         }
     }
@@ -124,28 +140,39 @@ impl Threads {
         let id = thread.id;
         let record = self.records.remove(&id);
         if let Some(mut record) = record.filter(|record| record.start_time == thread.start_time) {
-            record.restricted &= record
-                .requested
-                .cores
-                .zip(affinity(id).ok())
-                .is_some_and(|(ours, actual)| is_our_limit(ours, actual, online.get()));
-            let speed = record.requested.min_speed.map(speed_units);
-            record.min_speed = record.min_speed.filter(|_| min_speed(id).ok() == speed);
+            record.keep_choices(id, online);
             record.restore(id);
         }
     }
 
+    /// Notices when a thread picked its own cores after we did, so that it keeps them.
+    /// Call it while the thread's group may use all cores: in another group the kernel
+    /// reports fewer, which looks like a choice.
+    pub fn keep_choices(&mut self, thread: &Thread, online: &Online) {
+        if let Some(record) = self.records.get_mut(&thread.id) {
+            if record.start_time == thread.start_time {
+                record.keep_choices(thread.id, online);
+            }
+        }
+    }
+
     /// Lifts limits from a thread that got them only because one of ours started it:
-    /// the kernel copies cores and minimum speed to new threads.
+    /// the kernel copies cores, minimum speed and priorities to new threads.
+    ///
+    /// Of the priorities only a lowered one is lifted. Android itself gives many
+    /// threads a raised one, so that is no sign of ours.
     pub fn drop_inherited(&self, thread: &Thread, online: &Online) {
         let id = thread.id;
         let mut parents =
             self.records.values().filter(|record| record.changed <= thread.start_time).peekable();
-        if parents.peek().is_none() || self.records.contains_key(&id) {
+        // A record with another start time is left from an earlier thread with this ID.
+        let known = self.records.get(&id).is_some_and(|ours| ours.start_time == thread.start_time);
+        if parents.peek().is_none() || known {
             return;
         }
         let (cores, speed) = (affinity(id).ok(), min_speed(id).ok());
         let (mut same_cores, mut same_speed) = (false, false);
+        let (mut nice, mut io) = (None, None);
         for parent in parents {
             same_cores |= parent.restricted
                 && parent.requested.cores.zip(cores).is_some_and(|(requested, actual)| {
@@ -153,12 +180,22 @@ impl Threads {
                 });
             same_speed |=
                 parent.min_speed.is_some() && parent.requested.min_speed.map(speed_units) == speed;
+            if parent.requested.nice.is_some_and(|nice| nice > 0 && nice == thread.nice) {
+                nice = nice.or(parent.nice);
+            }
+            io = io.or(parent.io_priority);
         }
         if same_cores {
             let _ = set_affinity(id, CpuSet(u64::MAX));
         }
         if same_speed {
             let _ = set_min_speed(id, 0);
+        }
+        if let Some(nice) = nice {
+            let _ = set_nice(id, nice);
+        }
+        if let Some(io) = io.filter(|_| io_priority(id).is_ok_and(|io| io == IO_CLASS_IDLE)) {
+            let _ = set_io_priority(id, writable_io_priority(io));
         }
     }
 
@@ -492,5 +529,81 @@ mod tests {
         assert_eq!(writable_io_priority(0), 0);
         let best_effort = (2 << 13) | 4;
         assert_eq!(writable_io_priority(best_effort), best_effort);
+    }
+
+    #[test]
+    fn revert_keeps_cores_that_the_thread_chose_since() {
+        // A thread of its own, so that other tests keep theirs.
+        std::thread::spawn(|| {
+            let id = unsafe { libc::syscall(libc::SYS_gettid) } as pid_t;
+            let thread = Thread::read(id).unwrap();
+            let all = affinity(id).unwrap().0;
+            let (ours, chosen) = (CpuSet(1 << all.trailing_zeros()), CpuSet(all & (all - 1)));
+            let change = Change { cores: Some(ours), ..Change::default() };
+            let mut threads = Threads::default();
+            threads.apply(&thread, change, &Online::default());
+
+            set_affinity(id, chosen).unwrap();
+            threads.keep_choices(&thread, &Online::default());
+            threads.apply(&thread, change, &Online::default());
+            threads.revert_all();
+            assert_eq!(affinity(id).unwrap(), chosen);
+        })
+        .join()
+        .unwrap();
+    }
+
+    #[test]
+    fn lifts_inherited_limits_when_an_id_is_reused() {
+        // A thread of its own, so that other tests keep theirs.
+        std::thread::spawn(|| {
+            let id = || unsafe { libc::syscall(libc::SYS_gettid) } as pid_t;
+            let all = affinity(id()).unwrap();
+            let one = CpuSet(1 << all.0.trailing_zeros());
+            let change = Change { cores: Some(one), ..Change::default() };
+            let mut threads = Threads::default();
+            threads.apply(&Thread::read(id()).unwrap(), change, &Online::default());
+            std::thread::spawn(move || {
+                let thread = Thread::read(id()).unwrap();
+                // Left behind by an earlier thread with the same ID.
+                let earlier = Thread { start_time: 1, ..thread.clone() };
+                threads.apply_new(&earlier, Change::default(), &Online::default());
+                threads.apply(&thread, change, &Online::default());
+                threads.revert_all();
+                assert_eq!(affinity(id()).unwrap(), all);
+            })
+            .join()
+            .unwrap();
+        })
+        .join()
+        .unwrap();
+    }
+
+    #[test]
+    fn lifts_an_inherited_low_priority() {
+        // A thread of its own, so that other tests keep theirs.
+        std::thread::spawn(|| {
+            let id = || unsafe { libc::syscall(libc::SYS_gettid) } as pid_t;
+            let nice = move || Thread::read(id()).unwrap().nice;
+            let (before, io_before) = (nice(), writable_io_priority(io_priority(id()).unwrap()));
+            let change = Change { nice: Some(before + 5), idle_io: true, ..Change::default() };
+            let mut threads = Threads::default();
+            threads.apply(&Thread::read(id()).unwrap(), change, &Online::default());
+            std::thread::spawn(move || {
+                assert_eq!((nice(), io_priority(id()).unwrap()), (before + 5, IO_CLASS_IDLE));
+                threads.apply(&Thread::read(id()).unwrap(), change, &Online::default());
+                assert_eq!((nice(), io_priority(id()).unwrap()), (before + 5, IO_CLASS_IDLE));
+                threads.revert_all();
+                // Needs root, because it raises the priority.
+                if unsafe { libc::geteuid() } == 0 {
+                    assert_eq!(nice(), before);
+                }
+                assert_eq!(writable_io_priority(io_priority(id()).unwrap()), io_before);
+            })
+            .join()
+            .unwrap();
+        })
+        .join()
+        .unwrap();
     }
 }

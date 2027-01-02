@@ -20,7 +20,9 @@ pub fn status_file() -> PathBuf {
 
 fn running_pid() -> Option<libc::pid_t> {
     let file = File::open(pid_file()).ok()?;
-    if file.try_lock().is_ok() {
+    // Shared, so that two commands at once don't take each other for the daemon and
+    // signal the process that has its old PID now.
+    if file.try_lock_shared().is_ok() {
         return None;
     }
     io::read_to_string(&file).ok()?.trim().parse().ok().filter(|&pid| pid > 0)
@@ -36,10 +38,13 @@ fn signal(pid: libc::pid_t, signal: i32) -> Result<(), String> {
 }
 
 /// Checks every 50 ms, for up to 5 seconds.
-fn wait_for<T>(mut check: impl FnMut() -> Option<T>) -> Option<T> {
+pub fn wait_for<T>(mut check: impl FnMut() -> Option<T>) -> Option<T> {
     (0..100).find_map(|_| {
-        sleep(Duration::from_millis(50));
-        check()
+        let result = check();
+        if result.is_none() {
+            sleep(Duration::from_millis(50));
+        }
+        result
     })
 }
 

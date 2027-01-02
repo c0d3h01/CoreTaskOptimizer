@@ -148,7 +148,8 @@ impl Tweak for Foreground {
                 continue;
             };
             app.rounds += 1;
-            if app.rounds.is_multiple_of(ROUNDS_BETWEEN_RECHECKS) {
+            let recheck = app.rounds.is_multiple_of(ROUNDS_BETWEEN_RECHECKS);
+            if recheck {
                 app.seen.clear();
             }
             for id in process::thread_ids(pid) {
@@ -159,13 +160,19 @@ impl Tweak for Foreground {
                     continue;
                 };
                 match change_for(pid, &thread, fast) {
-                    Some(change) => app.threads.apply(&thread, change, &context.online),
+                    Some(change) => {
+                        app.threads.keep_choices(&thread, &context.online);
+                        app.threads.apply(&thread, change, &context.online);
+                    }
                     None => {
                         // It may have had its parent's name when we first saw it.
                         app.threads.release(&thread, &context.online);
                         app.threads.drop_inherited(&thread, &context.online);
                     }
                 }
+            }
+            if recheck {
+                app.threads.remove_exited();
             }
         }
     }
