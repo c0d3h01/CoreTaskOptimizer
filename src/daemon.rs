@@ -14,7 +14,7 @@ use crate::cpu::{Clusters, Online};
 use crate::device::{Device, Pause};
 use crate::events::Events;
 use crate::tweaks::{self, Context, Tweak};
-use crate::{control, log, sched};
+use crate::{control, log, sched, tunables};
 
 /// How often to look for new threads of the app on screen, and for a change of app
 /// or screen that `events.rs` missed.
@@ -27,9 +27,12 @@ const FULL_SCAN_SCREEN_OFF: Duration = Duration::from_secs(300);
 
 pub fn run(module_dir: PathBuf) -> Result<(), String> {
     fs::create_dir_all(DATA_DIR).map_err(|error| format!("cannot create {DATA_DIR}: {error}"))?;
+    // First, because a signal from `status` would end the daemon until this is done.
+    let mut events = Events::new().map_err(|error| format!("cannot handle signals: {error}"))?;
     // Held until the process ends, so that only one daemon can run.
     let _lock = lock()?;
-    let mut events = Events::new().map_err(|error| format!("cannot handle signals: {error}"))?;
+
+    tunables::restore_leftovers();
 
     let clusters = Clusters::detect();
     log!("Started version {}", env!("CARGO_PKG_VERSION"));
@@ -62,6 +65,7 @@ pub fn run(module_dir: PathBuf) -> Result<(), String> {
         }
     };
     daemon.revert();
+    tunables::forget_notes();
     log!("Stopped and restored the original settings ({reason})");
     Ok(())
 }

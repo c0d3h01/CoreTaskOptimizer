@@ -2,12 +2,17 @@
 //!
 //! Vendor services write to some of the same files. If one of them keeps
 //! changing a value back, we stop and leave the file to it.
+//!
+//! Every change is also noted in a file. If the daemon gets killed, the next one
+//! uses it to put the original values back, instead of taking ours for them.
 
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
+use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
+use crate::config::data_file;
 use crate::log;
 
 const MAX_CONFLICTS: u32 = 3;
@@ -37,6 +42,58 @@ pub fn read_number<T: FromStr>(path: &str) -> Option<T> {
 fn write(path: &str, value: &str) -> std::io::Result<()> {
     // The kernel expects the value in a single write.
     OpenOptions::new().write(true).open(path)?.write_all(value.as_bytes())
+}
+
+fn notes() -> PathBuf {
+    data_file("changed_files")
+}
+
+/// Different after every start of the phone, which resets all kernel settings.
+fn boot_id() -> String {
+    read("/proc/sys/kernel/random/boot_id").unwrap_or_default()
+}
+
+/// Adds a line to the notes: the start of the phone, the file, its original value
+/// and ours.
+fn note(notes: &Path, path: &str, original: &str, applied: &str) {
+    if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(notes) {
+        let _ = writeln!(file, "{}\t{path}\t{original}\t{applied}", boot_id());
+    }
+}
+
+/// Undoes what a daemon that was killed left behind. Call it before changing anything.
+pub fn restore_leftovers() {
+    restore_from(&notes());
+}
+
+/// For when everything was restored.
+pub fn forget_notes() {
+    let _ = fs::remove_file(notes());
+}
+
+fn restore_from(notes: &Path) {
+    let text = fs::read_to_string(notes).unwrap_or_default();
+    let boot = boot_id();
+    // Later lines replace earlier ones for the same file.
+    let changes: BTreeMap<&str, (&str, &str)> = text
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.split('\t');
+            let (id, path) = (fields.next()?, fields.next()?);
+            let values = (fields.next()?, fields.next()?);
+            (id == boot).then_some((path, values))
+        })
+        .collect();
+    for (path, (original, applied)) in changes {
+        // Someone else may have changed it since.
+        if original != applied && read(path).as_deref() == Some(applied) {
+            match write(path, original) {
+                Ok(()) => log!("{path}: restored {original}, left over from a killed daemon"),
+                Err(error) => log!("{path}: cannot restore {original}: {error}"),
+            }
+        }
+    }
+    let _ = fs::remove_file(notes);
 }
 
 impl Tunables {
@@ -107,6 +164,10 @@ impl Entry {
                 self.requested = value;
                 self.applied = read(path).unwrap_or_default();
                 if self.applied != current {
+                    // Tests must not leave notes for the daemon on this device.
+                    if cfg!(not(test)) {
+                        note(&notes(), path, &self.original, &self.applied);
+                    }
                     log!("{path}: {current} -> {}", self.applied);
                 }
             }
@@ -204,6 +265,28 @@ mod tests {
         tunables.restore_all();
         assert_eq!(read(&path).unwrap(), "77");
         fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn restores_what_a_killed_daemon_left() {
+        let (ours, newer) = (temp_file("left", "99"), temp_file("left-newer", "77"));
+        let notes = temp_file("notes", "");
+        let notes = Path::new(&notes);
+        note(notes, &ours, "60", "50");
+        note(notes, &ours, "60", "99");
+        note(notes, &newer, "60", "99");
+        note(notes, "/nonexistent/setting", "60", "99");
+        restore_from(notes);
+        assert_eq!(read(&ours).unwrap(), "60");
+        assert_eq!(read(&newer).unwrap(), "77");
+        assert!(!notes.exists());
+
+        // From before the phone restarted.
+        fs::write(notes, format!("other-boot\t{newer}\t60\t77\n")).unwrap();
+        restore_from(notes);
+        assert_eq!(read(&newer).unwrap(), "77");
+        fs::remove_file(ours).unwrap();
+        fs::remove_file(newer).unwrap();
     }
 
     #[test]
