@@ -3,8 +3,6 @@
 use std::path::PathBuf;
 use std::time::SystemTime;
 
-use crate::log;
-
 /// Outside the module directory, so that settings survive module updates.
 pub const DATA_DIR: &str = "/data/adb/task_optimizer";
 
@@ -50,12 +48,9 @@ pub fn modified() -> Option<SystemTime> {
     std::fs::metadata(path()).and_then(|meta| meta.modified()).ok()
 }
 
-pub fn load() -> Config {
-    let (config, problems) = parse(&decode(&std::fs::read(path()).unwrap_or_default()));
-    for problem in problems {
-        log!("config.conf: {problem}");
-    }
-    config
+/// The settings, and a description of each line that is not valid.
+pub fn load() -> (Config, Vec<String>) {
+    parse(&decode(&std::fs::read(path()).unwrap_or_default()))
 }
 
 /// Some editors save the degree sign in the comments in another encoding. That must
@@ -98,9 +93,9 @@ fn set(config: &mut Config, key: &str, value: &str) -> Option<()> {
 }
 
 fn switch(value: &str) -> Option<bool> {
-    match value {
-        "on" => Some(true),
-        "off" => Some(false),
+    match value.to_ascii_lowercase().as_str() {
+        "on" | "true" | "yes" | "1" => Some(true),
+        "off" | "false" | "no" | "0" => Some(false),
         _ => None,
     }
 }
@@ -122,6 +117,13 @@ mod tests {
         assert!(!config.cpu_boost);
         assert_eq!(config.hot_battery, 40);
         assert!(config.foreground);
+        assert!(problems.is_empty());
+    }
+
+    #[test]
+    fn accepts_other_words_for_on_and_off() {
+        let (config, problems) = parse("services = Off\nforeground = FALSE\ncpu_boost = 1\n");
+        assert!(!config.services && !config.foreground && config.cpu_boost);
         assert!(problems.is_empty());
     }
 

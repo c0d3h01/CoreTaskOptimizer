@@ -30,6 +30,7 @@ Usage: task_optimizer <command>
   daemon <module_dir>  Run until stopped, or until the module is disabled
   status               Show what the running daemon is doing
   stop                 Stop the daemon and restore the original settings
+  check-config         List the lines of config.conf that are not valid
   version              Print the version";
 
 fn main() -> ExitCode {
@@ -41,6 +42,10 @@ fn main() -> ExitCode {
         },
         Some("status") => control::status(),
         Some("stop") => control::stop(),
+        Some("check-config") => {
+            config::load().1.iter().for_each(|problem| println!("{problem}"));
+            Ok(())
+        }
         Some("version") => {
             println!("{}", env!("CARGO_PKG_VERSION"));
             Ok(())
