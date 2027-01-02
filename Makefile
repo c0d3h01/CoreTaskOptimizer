@@ -6,10 +6,10 @@ ZIP := out/CoreTaskOptimizer.zip
 REMOTE := /data/local/tmp/CoreTaskOptimizer.zip
 MODULE := /data/adb/modules/task_optimizer
 
-.PHONY: help build package lint test check install status log clean
+.PHONY: help build package lint test test-module check install status log clean
 
 help: ## Show this list
-	@awk -F ':.*## ' '/^[a-z]+:.*## / { printf "  make %-9s %s\n", $$1, $$2 }' $(MAKEFILE_LIST)
+	@awk -F ':.*## ' '/^[a-z-]+:.*## / { printf "  make %-11s %s\n", $$1, $$2 }' $(MAKEFILE_LIST)
 
 build: ## Build every ABI, or one with ABI=arm64-v8a
 	./build.sh $(ABI)
@@ -23,7 +23,10 @@ lint: ## Check formatting, Rust code and shell scripts
 test: ## Run the unit tests on the connected device
 	./build.sh test
 
-check: lint test ## Run lint and test, before a pull request
+test-module: ## Run the module's scripts with stand-ins for Android
+	./build.sh test-module
+
+check: lint test-module test ## Run lint and all tests, before a pull request
 
 install: package ## Install the zip on the connected device
 	adb push $(ZIP) $(REMOTE)

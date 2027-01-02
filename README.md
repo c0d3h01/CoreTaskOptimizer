@@ -99,7 +99,7 @@ You need [rustup](https://rustup.rs) and the Android NDK. The script finds an ND
 ```sh
 rustup toolchain install   # once, installs what rust-toolchain.toml lists
 make package               # all ABIs, creates out/CoreTaskOptimizer.zip
-make check                 # lint, then unit tests on a connected device or emulator
+make check                 # lint, script tests, then unit tests on a connected device or emulator
 make install               # package and install on a connected rooted device
 ```
 

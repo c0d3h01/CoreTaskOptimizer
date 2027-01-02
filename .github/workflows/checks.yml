@@ -57,6 +57,13 @@ jobs:
       - name: Test
         run: cargo test --locked
 
+      # BusyBox runs the scripts in all root managers; recoveries use other shells.
+      - name: Test the module's scripts
+        run: |
+          command -v busybox || sudo apt-get install -y busybox-static
+          ./build.sh test-module busybox sh
+          ./build.sh test-module dash
+
       - name: Build and package
         run: ANDROID_NDK="$ANDROID_NDK_LATEST_HOME" ./build.sh package
 
