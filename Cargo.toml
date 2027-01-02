@@ -2,6 +2,8 @@
 name = "task_optimizer"
 version = "3.1.0"
 edition = "2021"
+# Older versions can't lock files on Android, so the daemon would never start.
+rust-version = "1.98"
 license = "MIT"
 publish = false
 
