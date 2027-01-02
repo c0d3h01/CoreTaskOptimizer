@@ -69,9 +69,11 @@ impl Device {
         self.pause
     }
 
-    /// Forces a battery check, for when the limits changed.
+    /// Forces a battery check, for when the limits changed. Forgets the current pause,
+    /// so that boosts don't wait for a recovery beyond the new limits.
     pub fn recheck(&mut self) {
         self.checked = None;
+        self.pause = None;
     }
 
     fn read_battery(&self) -> Battery {
@@ -209,6 +211,16 @@ mod tests {
         assert!(!lit(&["0", "0"]));
         // Unknown counts as on.
         assert!(lit(&[]));
+    }
+
+    #[test]
+    fn new_limits_apply_without_waiting_for_recovery() {
+        let mut device =
+            Device { backlights: vec![], battery: None, checked: None, pause: Some(Pause::Hot) };
+        device.recheck();
+        // 43 °C, and the user raised the limit from 43 to 45.
+        let config = Config { hot_battery: 45, ..Config::default() };
+        assert_eq!(next_pause(battery(43, 80, true), &config, device.pause), None);
     }
 
     #[cfg(target_os = "android")]
