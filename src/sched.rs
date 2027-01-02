@@ -58,6 +58,16 @@ impl Record {
         }
     }
 
+    /// Forgets limits that the thread has replaced with its own since we set them.
+    fn keep_choices(&mut self, id: pid_t, online: &Online) {
+        self.restricted = self.restricted
+            && self
+                .requested
+                .cores
+                .zip(affinity(id).ok())
+                .is_some_and(|(ours, actual)| is_our_limit(ours, actual, online.get()));
+    }
+
     /// Puts the original values back. The caller knows that `id` is still this thread.
     fn restore(self, id: pid_t) {
         if let Some(policy) = self.policy {
@@ -74,7 +84,10 @@ impl Record {
             let _ = set_io_priority(id, writable_io_priority(priority));
         }
         if let Some(speed) = self.min_speed {
-            let _ = set_min_speed(id, speed);
+            // Unless something else picked another one since.
+            if min_speed(id).ok() == self.requested.min_speed.map(speed_units) {
+                let _ = set_min_speed(id, speed);
+            }
         }
     }
 }
@@ -124,14 +137,19 @@ impl Threads {
         let id = thread.id;
         let record = self.records.remove(&id);
         if let Some(mut record) = record.filter(|record| record.start_time == thread.start_time) {
-            record.restricted &= record
-                .requested
-                .cores
-                .zip(affinity(id).ok())
-                .is_some_and(|(ours, actual)| is_our_limit(ours, actual, online.get()));
-            let speed = record.requested.min_speed.map(speed_units);
-            record.min_speed = record.min_speed.filter(|_| min_speed(id).ok() == speed);
+            record.keep_choices(id, online);
             record.restore(id);
+        }
+    }
+
+    /// Notices when a thread picked its own cores after we did, so that it keeps them.
+    /// Call it while the thread's group may use all cores: in another group the kernel
+    /// reports fewer, which looks like a choice.
+    pub fn keep_choices(&mut self, thread: &Thread, online: &Online) {
+        if let Some(record) = self.records.get_mut(&thread.id) {
+            if record.start_time == thread.start_time {
+                record.keep_choices(thread.id, online);
+            }
         }
     }
 
@@ -492,5 +510,27 @@ mod tests {
         assert_eq!(writable_io_priority(0), 0);
         let best_effort = (2 << 13) | 4;
         assert_eq!(writable_io_priority(best_effort), best_effort);
+    }
+
+    #[test]
+    fn revert_keeps_cores_that_the_thread_chose_since() {
+        // A thread of its own, so that other tests keep theirs.
+        std::thread::spawn(|| {
+            let id = unsafe { libc::syscall(libc::SYS_gettid) } as pid_t;
+            let thread = Thread::read(id).unwrap();
+            let all = affinity(id).unwrap().0;
+            let (ours, chosen) = (CpuSet(1 << all.trailing_zeros()), CpuSet(all & (all - 1)));
+            let change = Change { cores: Some(ours), ..Change::default() };
+            let mut threads = Threads::default();
+            threads.apply(&thread, change, &Online::default());
+
+            set_affinity(id, chosen).unwrap();
+            threads.keep_choices(&thread, &Online::default());
+            threads.apply(&thread, change, &Online::default());
+            threads.revert_all();
+            assert_eq!(affinity(id).unwrap(), chosen);
+        })
+        .join()
+        .unwrap();
     }
 }
