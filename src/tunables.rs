@@ -111,8 +111,10 @@ impl Entry {
                 }
             }
             Err(error) => {
-                self.given_up = true;
                 log!("{path}: cannot write {value}: {error}");
+                // An earlier value of ours may still be there.
+                self.restore(path, current);
+                self.given_up = true;
             }
         }
     }
@@ -209,5 +211,18 @@ mod tests {
         let mut tunables = Tunables::default();
         set(&mut tunables, "/nonexistent/setting", "1");
         assert_eq!(tunables.active(), 0);
+    }
+
+    #[test]
+    fn restores_after_a_later_write_fails() {
+        // A real kernel file, because it has to refuse a value.
+        let path = "/proc/self/oom_score_adj";
+        let before = read(path).unwrap();
+        let mut tunables = Tunables::default();
+        set(&mut tunables, path, "500");
+        assert_eq!(read(path).unwrap(), "500");
+        set(&mut tunables, path, "99999");
+        tunables.restore_all();
+        assert_eq!(read(path).unwrap(), before);
     }
 }
