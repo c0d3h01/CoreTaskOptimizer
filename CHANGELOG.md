@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+**New**
+- Turning the module off and editing `config.conf` take effect at once, instead of within 15 seconds
+- The Action button starts the daemon if it isn't running, so turning the module back on needs no reboot
+- The module turns itself off if the kernel crashes soon after the start, twice in a row
+- The status and the installer point out mistakes in `config.conf`, and on and off can also be written as true and false, yes and no, or 1 and 0
+- The log names the phone, Android version, kernel and root manager
+
+**Fixed**
+- If a game picks its own cores, that is noticed within 3 seconds instead of 15
+- If the daemon gets killed, the next one restores the kernel settings it left behind
+
+**Changed**
+- While the screen is off, the daemon wakes up once a minute instead of every 15 seconds, and checks the battery every 5 minutes
+
 ## 3.1.0 (2026-12-27)
 
 **New**
