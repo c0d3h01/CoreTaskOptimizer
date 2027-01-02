@@ -159,7 +159,9 @@ impl Threads {
         let id = thread.id;
         let mut parents =
             self.records.values().filter(|record| record.changed <= thread.start_time).peekable();
-        if parents.peek().is_none() || self.records.contains_key(&id) {
+        // A record with another start time is left from an earlier thread with this ID.
+        let known = self.records.get(&id).is_some_and(|ours| ours.start_time == thread.start_time);
+        if parents.peek().is_none() || known {
             return;
         }
         let (cores, speed) = (affinity(id).ok(), min_speed(id).ok());
@@ -529,6 +531,32 @@ mod tests {
             threads.apply(&thread, change, &Online::default());
             threads.revert_all();
             assert_eq!(affinity(id).unwrap(), chosen);
+        })
+        .join()
+        .unwrap();
+    }
+
+    #[test]
+    fn lifts_inherited_limits_when_an_id_is_reused() {
+        // A thread of its own, so that other tests keep theirs.
+        std::thread::spawn(|| {
+            let id = || unsafe { libc::syscall(libc::SYS_gettid) } as pid_t;
+            let all = affinity(id()).unwrap();
+            let one = CpuSet(1 << all.0.trailing_zeros());
+            let change = Change { cores: Some(one), ..Change::default() };
+            let mut threads = Threads::default();
+            threads.apply(&Thread::read(id()).unwrap(), change, &Online::default());
+            std::thread::spawn(move || {
+                let thread = Thread::read(id()).unwrap();
+                // Left behind by an earlier thread with the same ID.
+                let earlier = Thread { start_time: 1, ..thread.clone() };
+                threads.apply_new(&earlier, Change::default(), &Online::default());
+                threads.apply(&thread, change, &Online::default());
+                threads.revert_all();
+                assert_eq!(affinity(id()).unwrap(), all);
+            })
+            .join()
+            .unwrap();
         })
         .join()
         .unwrap();
