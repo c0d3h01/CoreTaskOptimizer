@@ -79,11 +79,13 @@ struct Daemon {
 
 impl Daemon {
     fn new(clusters: Option<Clusters>) -> Self {
+        // Looked up first, so that an edit in between is noticed in the next round.
+        let config_modified = config::modified();
         let config = config::load();
         Self {
             clusters,
             device: Device::detect(),
-            config_modified: config::modified(),
+            config_modified,
             tweaks: tweaks::enabled(&config),
             config,
             pause: None,
@@ -134,8 +136,8 @@ impl Daemon {
     fn reload(&mut self) {
         log!("Reloading config.conf");
         self.revert();
-        self.config = config::load();
         self.config_modified = config::modified();
+        self.config = config::load();
         self.tweaks = tweaks::enabled(&self.config);
         self.device.recheck();
         self.pause = None;
