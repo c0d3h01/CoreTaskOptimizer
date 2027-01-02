@@ -176,7 +176,8 @@ fn lock() -> Result<File, String> {
         .write(true)
         .open(&path)
         .map_err(|error| format!("cannot open {}: {error}", path.display()))?;
-    if file.try_lock().is_err() {
+    // The other commands hold the lock for a moment when they look for the daemon.
+    if control::wait_for(|| file.try_lock().ok()).is_none() {
         return Err("the daemon is already running".to_string());
     }
     let _ = file.set_len(0);
