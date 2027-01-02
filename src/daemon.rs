@@ -100,7 +100,7 @@ impl Daemon {
             self.reload();
         }
         let screen_on = self.device.screen_on();
-        let pause = self.device.check_pause(&self.config);
+        let pause = self.device.check_pause(&self.config, screen_on);
         let pause_changed = self.pause.replace(pause) != Some(pause);
         if pause_changed {
             match pause {
