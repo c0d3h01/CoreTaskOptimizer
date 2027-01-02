@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use crate::config::{self, Config, DATA_DIR};
 use crate::cpu::{Clusters, Online};
-use crate::device::{Device, Pause};
+use crate::device::{self, Device, Pause};
 use crate::events::Events;
 use crate::tweaks::{self, Context, Tweak};
 use crate::{control, log, sched, tunables};
@@ -36,6 +36,7 @@ pub fn run(module_dir: PathBuf) -> Result<(), String> {
 
     let clusters = Clusters::detect();
     log!("Started version {}", env!("CARGO_PKG_VERSION"));
+    log!("{}", device::describe());
     match clusters {
         Some(cores) => {
             log!("Efficiency cores: {}, performance cores: {}", cores.efficiency, cores.performance)
