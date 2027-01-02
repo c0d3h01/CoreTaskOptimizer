@@ -45,11 +45,13 @@ impl Thread {
         // of every thread in the process for it, even when `id` is a single thread.
         let mut buffer = [0; 1024];
         let stat = read_start(&format!("/proc/{id}/task/{id}/stat"), &mut buffer)?;
-        Self::parse(id, std::str::from_utf8(stat).ok()?)
+        Self::parse(id, stat)
     }
 
     /// Parses a `stat` file; proc(5) describes the fields.
-    fn parse(id: pid_t, stat: &str) -> Option<Self> {
+    fn parse(id: pid_t, stat: &[u8]) -> Option<Self> {
+        // The kernel can cut a name in the middle of a character.
+        let stat = String::from_utf8_lossy(stat);
         // The name is in parentheses and can itself contain any character.
         let (start, end) = (stat.find('(')?, stat.rfind(')')?);
         // proc(5) counts from 1 and the first field here is number 3. Each `nth`
@@ -83,7 +85,7 @@ fn comm(pid: pid_t) -> Option<String> {
     // Names of kernel threads can be longer than `MAX_NAME`, but not than this.
     let mut buffer = [0; 128];
     let name = read_start(&format!("/proc/{pid}/comm"), &mut buffer)?;
-    Some(std::str::from_utf8(name).ok()?.trim_end().to_string())
+    Some(String::from_utf8_lossy(name).trim_end().to_string())
 }
 
 /// The present in the unit of [`Thread::start_time`]: clock ticks since boot.
@@ -142,13 +144,13 @@ mod tests {
 
     #[test]
     fn parses_stat_with_a_difficult_name() {
-        let stat = "42 (a) b (c) S 1 1 1 0 -1 0 0 0 0 0 1 2 3 4 10 -10 5 0 777 0 0 0 0 0 0 0 0 0 \
+        let stat = b"42 (a) b (c) S 1 1 1 0 -1 0 0 0 0 0 1 2 3 4 10 -10 5 0 777 0 0 0 0 0 0 0 0 0 \
                     0 0 0 0 0 0 17 3 0 1 0 0 0";
         let thread = Thread::parse(42, stat).unwrap();
         assert_eq!(thread.name, "a) b (c");
         assert_eq!((thread.nice, thread.policy, thread.start_time), (-10, 1, 777));
         assert!(thread.is_realtime() == (libc::SCHED_FIFO == 1));
-        assert_eq!(Thread::parse(1, "1 (x) S 1"), None);
+        assert_eq!(Thread::parse(1, b"1 (x) S 1"), None);
     }
 
     #[test]
@@ -164,5 +166,14 @@ mod tests {
         assert!(starts_with("kgsl_worker_thr", "kgsl_worker_thread"));
         assert!(!starts_with("kgsl", "kgsl_worker_thread"));
         assert!(!starts_with("my_crtc_commit", "crtc_commit"));
+    }
+
+    #[test]
+    fn reads_names_cut_inside_a_character() {
+        let mut stat = b"42 (".to_vec();
+        stat.extend(&"ab\u{6e38}\u{620f}\u{7ebf}\u{7a0b}\u{6c60}".as_bytes()[..MAX_NAME]);
+        stat.extend(b") S 1 1 1 0 -1 0 0 0 0 0 1 2 3 4 20 0 5 0 777 0 0 0 0 0 0 0 0 0 ");
+        stat.extend(b"0 0 0 0 0 0 17 3 0 0 0 0 0");
+        assert_eq!(Thread::parse(42, &stat).unwrap().start_time, 777);
     }
 }
