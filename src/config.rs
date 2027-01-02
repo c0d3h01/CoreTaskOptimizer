@@ -48,11 +48,17 @@ pub fn modified() -> Option<SystemTime> {
 }
 
 pub fn load() -> Config {
-    let (config, problems) = parse(&std::fs::read_to_string(path()).unwrap_or_default());
+    let (config, problems) = parse(&decode(&std::fs::read(path()).unwrap_or_default()));
     for problem in problems {
         log!("config.conf: {problem}");
     }
     config
+}
+
+/// Some editors save the degree sign in the comments in another encoding. That must
+/// not make us ignore the settings.
+fn decode(bytes: &[u8]) -> std::borrow::Cow<'_, str> {
+    String::from_utf8_lossy(bytes)
 }
 
 fn parse(text: &str) -> (Config, Vec<String>) {
@@ -128,5 +134,12 @@ mod tests {
         let (config, problems) = parse(include_str!("../module/config.conf"));
         assert_eq!(config, Config::default());
         assert!(problems.is_empty(), "{problems:?}");
+    }
+
+    #[test]
+    fn reads_a_file_that_is_not_utf8() {
+        // An editor that saves the degree sign in the shipped comments as Latin-1.
+        let (config, _) = parse(&decode(b"# in \xb0C\nservices = off\n"));
+        assert!(!config.services);
     }
 }
