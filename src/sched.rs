@@ -145,14 +145,13 @@ impl Threads {
         }
     }
 
-    /// Notices when a thread picked its own cores after we did, so that it keeps them.
-    /// Call it while the thread's group may use all cores: in another group the kernel
+    /// Notices which threads picked their own cores after we did, so that they keep
+    /// them. Call it while their group may use all cores: in another group the kernel
     /// reports fewer, which looks like a choice.
-    pub fn keep_choices(&mut self, thread: &Thread, online: &Online) {
-        if let Some(record) = self.records.get_mut(&thread.id) {
-            if record.start_time == thread.start_time {
-                record.keep_choices(thread.id, online);
-            }
+    pub fn keep_choices(&mut self, online: &Online) {
+        // An ID that was reused does no harm: `restore` is never called for its record.
+        for (&id, record) in self.records.iter_mut().filter(|(_, record)| record.restricted) {
+            record.keep_choices(id, online);
         }
     }
 
@@ -544,7 +543,7 @@ mod tests {
             threads.apply(&thread, change, &Online::default());
 
             set_affinity(id, chosen).unwrap();
-            threads.keep_choices(&thread, &Online::default());
+            threads.keep_choices(&Online::default());
             threads.apply(&thread, change, &Online::default());
             threads.revert_all();
             assert_eq!(affinity(id).unwrap(), chosen);
