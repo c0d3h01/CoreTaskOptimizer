@@ -8,6 +8,9 @@ use crate::log;
 /// Outside the module directory, so that settings survive module updates.
 pub const DATA_DIR: &str = "/data/adb/task_optimizer";
 
+/// The name of the settings file.
+pub const FILE: &str = "config.conf";
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Config {
     pub services: bool,
@@ -39,7 +42,7 @@ pub fn data_file(name: &str) -> PathBuf {
 }
 
 fn path() -> PathBuf {
-    data_file("config.conf")
+    data_file(FILE)
 }
 
 /// Changes whenever the file is edited.

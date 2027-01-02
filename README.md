@@ -48,11 +48,11 @@ Everything works without changing anything. To turn a part off or move a limit, 
 | `hot_battery` | `43` | Pause boosts at this battery temperature, in °C (30–60) |
 | `low_battery` | `15` | Pause boosts at this charge, in percent, unless charging (0–100) |
 
-Changes apply within about 15 seconds. Updates keep your settings.
+Changes apply as soon as you save the file. Updates keep your settings.
 
 ## Troubleshooting
 
-**Something feels wrong?** Disable the module in your root manager. It restores the original settings within about 15 seconds, without a reboot.
+**Something feels wrong?** Disable the module in your root manager. It restores the original settings right away, without a reboot.
 
 **Phone unstable?** Changing how the kernel schedules work can do that on some devices. Disable the module and reboot: no change survives that.
 
