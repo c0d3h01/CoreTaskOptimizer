@@ -20,6 +20,7 @@ use crate::{control, log, sched};
 /// or screen that `events.rs` missed.
 const ACTIVE_INTERVAL: Duration = Duration::from_secs(3);
 const IDLE_INTERVAL: Duration = Duration::from_secs(15);
+const SCREEN_OFF_INTERVAL: Duration = Duration::from_secs(60);
 /// How often to look for restarted services and overwritten settings.
 const FULL_SCAN: Duration = Duration::from_secs(60);
 const FULL_SCAN_SCREEN_OFF: Duration = Duration::from_secs(300);
@@ -44,6 +45,10 @@ pub fn run(module_dir: PathBuf) -> Result<(), String> {
     for path in daemon.device.backlights().iter().map(String::as_str).chain([tweaks::TOP_APP]) {
         events.watch(path);
     }
+    // Without this, keep looking often, so that disabling the module still works soon.
+    daemon.told_of_edits = module_dir.to_str().is_some_and(|dir| {
+        events.watch_names(&[dir, DATA_DIR], &["disable", "remove", config::FILE])
+    });
     let reason = loop {
         if module_is_off(&module_dir) {
             break "module disabled or removed";
@@ -75,6 +80,8 @@ struct Daemon {
     /// Why boosts were paused in the last round. `None` before the first one.
     pause: Option<Option<Pause>>,
     last_full_scan: Option<Instant>,
+    /// Whether `events.rs` reports new settings and the module being disabled.
+    told_of_edits: bool,
 }
 
 impl Daemon {
@@ -90,6 +97,7 @@ impl Daemon {
             config,
             pause: None,
             last_full_scan: None,
+            told_of_edits: false,
         }
     }
 
@@ -129,7 +137,12 @@ impl Daemon {
             }
             follow_apps |= tweak.follows_apps(&context);
         }
-        let interval = if follow_apps && screen_on { ACTIVE_INTERVAL } else { IDLE_INTERVAL };
+        let interval = match (screen_on, follow_apps) {
+            (true, true) => ACTIVE_INTERVAL,
+            // The screen turning on ends the sleep.
+            (false, true) if self.told_of_edits => SCREEN_OFF_INTERVAL,
+            _ => IDLE_INTERVAL,
+        };
         (interval, follow_apps)
     }
 
