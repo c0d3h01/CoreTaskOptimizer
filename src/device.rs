@@ -11,6 +11,8 @@ use crate::tunables::{read, read_number};
 /// Asking for battery values can wake a sensor chip and Battery Saver needs another
 /// program, so do it rarely.
 const BATTERY_INTERVAL: Duration = Duration::from_secs(30);
+/// Nobody notices a boost while the screen is off, and asking wakes the CPU.
+const BATTERY_INTERVAL_SCREEN_OFF: Duration = Duration::from_secs(300);
 
 /// How far values must recover before boosts resume, so that they don't flicker.
 const COOL_DOWN: i32 = 3;
@@ -61,8 +63,9 @@ impl Device {
     }
 
     /// Whether boosts have to pause. Checks the battery if the last time is long ago.
-    pub fn check_pause(&mut self, config: &Config) -> Option<Pause> {
-        if self.checked.is_none_or(|checked| checked.elapsed() >= BATTERY_INTERVAL) {
+    pub fn check_pause(&mut self, config: &Config, screen_on: bool) -> Option<Pause> {
+        let interval = if screen_on { BATTERY_INTERVAL } else { BATTERY_INTERVAL_SCREEN_OFF };
+        if self.checked.is_none_or(|checked| checked.elapsed() >= interval) {
             self.checked = Some(Instant::now());
             self.pause = next_pause(self.read_battery(), config, self.pause);
         }
