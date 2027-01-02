@@ -12,12 +12,13 @@ usage() {
     cat <<USAGE
 Usage: ./build.sh [command]
 
-  all        Build every ABI (default)
-  <abi>      Build one of: ${ABIS[*]}
-  package    Build every ABI and create $ZIP
-  lint       Check formatting, Rust code and shell scripts
-  test       Run the unit tests on a connected device or emulator
-  clean      Remove target/ and out/
+  all          Build every ABI (default)
+  <abi>        Build one of: ${ABIS[*]}
+  package      Build every ABI and create $ZIP
+  lint         Check formatting, Rust code and shell scripts
+  test-module  Run the module's scripts with stand-ins for Android
+  test         Run the unit tests on a connected device or emulator
+  clean        Remove target/ and out/
 
 Set ANDROID_NDK to use a specific NDK.
 USAGE
@@ -104,11 +105,22 @@ package() {
 lint() {
     cargo fmt --check
     cargo clippy --locked --target aarch64-linux-android --all-targets -- -D warnings
-    shellcheck build.sh
+    shellcheck build.sh tests/module.sh
     shellcheck -s sh module/{customize,service,action,uninstall}.sh
     local version
     version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml)
     grep -qx "version=$version" module/module.prop || die "versions in Cargo.toml and module.prop differ"
+    # update.json names the latest release. Root managers offer a newer one only if
+    # its versionCode is higher.
+    local code released_code released
+    code=$(sed -n 's/^versionCode=//p' module/module.prop)
+    released_code=$(sed -n 's/.*"versionCode": \([0-9]*\).*/\1/p' update.json)
+    released=$(sed -n 's/.*"version": "\(.*\)".*/\1/p' update.json)
+    if [[ $version == "$released" ]]; then
+        [[ $code == "$released_code" ]] || die "versionCode in module.prop and update.json differ"
+    else
+        ((code > released_code)) || die "versionCode in module.prop must be above $released_code"
+    fi
 }
 
 # The code uses Android's kernel interfaces, so the tests run there too.
@@ -134,6 +146,7 @@ case ${1:-all} in
     package) package ;;
     lint) lint ;;
     test) run_tests ;;
+    test-module) shift && tests/module.sh "$@" ;;
     run-on-device) run_on_device "$2" ;; # Used by run_tests
     clean) rm -rf target out ;;
     -h | --help | help) usage ;;
