@@ -148,7 +148,8 @@ impl Tweak for Foreground {
                 continue;
             };
             app.rounds += 1;
-            if app.rounds.is_multiple_of(ROUNDS_BETWEEN_RECHECKS) {
+            let recheck = app.rounds.is_multiple_of(ROUNDS_BETWEEN_RECHECKS);
+            if recheck {
                 app.seen.clear();
             }
             for id in process::thread_ids(pid) {
@@ -169,6 +170,9 @@ impl Tweak for Foreground {
                         app.threads.drop_inherited(&thread, &context.online);
                     }
                 }
+            }
+            if recheck {
+                app.threads.remove_exited();
             }
         }
     }
