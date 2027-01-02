@@ -17,6 +17,7 @@
 //! touched, because every app would inherit the change.
 
 use super::{Context, Tweak};
+use crate::cpu::Online;
 use crate::process::{self, Thread};
 use crate::sched::{Change, Threads};
 
@@ -119,6 +120,19 @@ impl Tweak for Services {
     }
 
     fn revert(&mut self) {
+        if self.threads.len() > 0 {
+            // Threads that ours started since the last scan.
+            let (processes, online) = (process::list(), Online::default());
+            for rule in RULES.iter().filter(|rule| rule.kind == Kind::Background) {
+                for process in processes.iter().filter(|process| process.matches(rule.process)) {
+                    for thread in
+                        process::thread_ids(process.pid).into_iter().filter_map(Thread::read)
+                    {
+                        self.threads.drop_inherited(&thread, &online);
+                    }
+                }
+            }
+        }
         self.threads.revert_all();
     }
 

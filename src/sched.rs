@@ -126,7 +126,10 @@ impl Threads {
             }
             None => {
                 self.drop_inherited(thread, online);
-                self.apply_new(thread, change, online);
+                // Its own settings, not the inherited ones, are what we go back to.
+                if let Some(thread) = Thread::read(thread.id) {
+                    self.apply_new(&thread, change, online);
+                }
             }
         }
     }
@@ -154,7 +157,10 @@ impl Threads {
     }
 
     /// Lifts limits from a thread that got them only because one of ours started it:
-    /// the kernel copies cores and minimum speed to new threads.
+    /// the kernel copies cores, minimum speed and priorities to new threads.
+    ///
+    /// Of the priorities only a lowered one is lifted. Android itself gives many
+    /// threads a raised one, so that is no sign of ours.
     pub fn drop_inherited(&self, thread: &Thread, online: &Online) {
         let id = thread.id;
         let mut parents =
@@ -166,6 +172,7 @@ impl Threads {
         }
         let (cores, speed) = (affinity(id).ok(), min_speed(id).ok());
         let (mut same_cores, mut same_speed) = (false, false);
+        let (mut nice, mut io) = (None, None);
         for parent in parents {
             same_cores |= parent.restricted
                 && parent.requested.cores.zip(cores).is_some_and(|(requested, actual)| {
@@ -173,12 +180,22 @@ impl Threads {
                 });
             same_speed |=
                 parent.min_speed.is_some() && parent.requested.min_speed.map(speed_units) == speed;
+            if parent.requested.nice.is_some_and(|nice| nice > 0 && nice == thread.nice) {
+                nice = nice.or(parent.nice);
+            }
+            io = io.or(parent.io_priority);
         }
         if same_cores {
             let _ = set_affinity(id, CpuSet(u64::MAX));
         }
         if same_speed {
             let _ = set_min_speed(id, 0);
+        }
+        if let Some(nice) = nice {
+            let _ = set_nice(id, nice);
+        }
+        if let Some(io) = io.filter(|_| io_priority(id).is_ok_and(|io| io == IO_CLASS_IDLE)) {
+            let _ = set_io_priority(id, writable_io_priority(io));
         }
     }
 
@@ -554,6 +571,34 @@ mod tests {
                 threads.apply(&thread, change, &Online::default());
                 threads.revert_all();
                 assert_eq!(affinity(id()).unwrap(), all);
+            })
+            .join()
+            .unwrap();
+        })
+        .join()
+        .unwrap();
+    }
+
+    #[test]
+    fn lifts_an_inherited_low_priority() {
+        // A thread of its own, so that other tests keep theirs.
+        std::thread::spawn(|| {
+            let id = || unsafe { libc::syscall(libc::SYS_gettid) } as pid_t;
+            let nice = move || Thread::read(id()).unwrap().nice;
+            let (before, io_before) = (nice(), writable_io_priority(io_priority(id()).unwrap()));
+            let change = Change { nice: Some(before + 5), idle_io: true, ..Change::default() };
+            let mut threads = Threads::default();
+            threads.apply(&Thread::read(id()).unwrap(), change, &Online::default());
+            std::thread::spawn(move || {
+                assert_eq!((nice(), io_priority(id()).unwrap()), (before + 5, IO_CLASS_IDLE));
+                threads.apply(&Thread::read(id()).unwrap(), change, &Online::default());
+                assert_eq!((nice(), io_priority(id()).unwrap()), (before + 5, IO_CLASS_IDLE));
+                threads.revert_all();
+                // Needs root, because it raises the priority.
+                if unsafe { libc::geteuid() } == 0 {
+                    assert_eq!(nice(), before);
+                }
+                assert_eq!(writable_io_priority(io_priority(id()).unwrap()), io_before);
             })
             .join()
             .unwrap();
