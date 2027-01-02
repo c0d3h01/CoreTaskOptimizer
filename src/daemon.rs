@@ -79,6 +79,7 @@ struct Daemon {
     clusters: Option<Clusters>,
     device: Device,
     config: Config,
+    config_problems: Vec<String>,
     config_modified: Option<std::time::SystemTime>,
     tweaks: Vec<Box<dyn Tweak>>,
     /// Why boosts were paused in the last round. `None` before the first one.
@@ -92,13 +93,14 @@ impl Daemon {
     fn new(clusters: Option<Clusters>) -> Self {
         // Looked up first, so that an edit in between is noticed in the next round.
         let config_modified = config::modified();
-        let config = config::load();
+        let (config, config_problems) = load_config();
         Self {
             clusters,
             device: Device::detect(),
             config_modified,
             tweaks: tweaks::enabled(&config),
             config,
+            config_problems,
             pause: None,
             last_full_scan: None,
             told_of_edits: false,
@@ -154,7 +156,7 @@ impl Daemon {
         log!("Reloading config.conf");
         self.revert();
         self.config_modified = config::modified();
-        self.config = config::load();
+        (self.config, self.config_problems) = load_config();
         self.tweaks = tweaks::enabled(&self.config);
         self.device.recheck();
         self.pause = None;
@@ -174,6 +176,9 @@ impl Daemon {
         if self.device.backlights().is_empty() {
             text += "Screen:   state unknown, assumed on\n";
         }
+        for problem in &self.config_problems {
+            text += &format!("Settings: {problem}\n");
+        }
         text += "\n";
         for tweak in &self.tweaks {
             text += &format!("{:<17} {}\n", tweak.name(), tweak.status());
@@ -184,6 +189,14 @@ impl Daemon {
             let _ = fs::rename(partial, control::status_file());
         }
     }
+}
+
+fn load_config() -> (Config, Vec<String>) {
+    let (config, problems) = config::load();
+    for problem in &problems {
+        log!("{}: {problem}", config::FILE);
+    }
+    (config, problems)
 }
 
 fn lock() -> Result<File, String> {

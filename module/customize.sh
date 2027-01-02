@@ -38,6 +38,11 @@ fi
 mkdir -p "$DATA_DIR"
 if [ -f "$DATA_DIR/config.conf" ]; then
   ui_print "- Kept your settings"
+  if [ "$BOOTMODE" = true ]; then
+    "$MODPATH/task_optimizer" check-config | while read -r PROBLEM; do
+      ui_print "! config.conf: $PROBLEM"
+    done
+  fi
 else
   cp "$MODPATH/config.conf" "$DATA_DIR/config.conf"
 fi
