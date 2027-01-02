@@ -220,6 +220,11 @@ fn lock() -> Result<File, String> {
 
 /// Keeps the daemon itself out of the way.
 fn stay_in_background(clusters: Option<Clusters>) {
+    // When the Action button starts us, we are in the groups of the root manager's app,
+    // and would count as part of the app on screen.
+    for group in ["/dev/cpuset", "/dev/cpuctl", "/dev/stune"] {
+        let _ = fs::write(format!("{group}/cgroup.procs"), std::process::id().to_string());
+    }
     // SAFETY: plain values only.
     unsafe {
         // Let the kernel combine our wake-ups with others within half a second.

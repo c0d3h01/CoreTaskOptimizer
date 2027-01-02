@@ -29,7 +29,7 @@ You need a rooted phone with one of these root managers. The same zip works with
 2. In your root manager, open **Modules** and install the zip from storage.
 3. Reboot. The module starts about 30 seconds after the phone has booted.
 
-To see what it's doing, press the module's **Action** button. If your root manager has none, run this as root:
+To see what it's doing, press the module's **Action** button. That also starts it if it isn't running, for example after you turned the module off and on again. If your root manager has none, run this as root:
 
 ```sh
 /data/adb/modules/task_optimizer/task_optimizer status
