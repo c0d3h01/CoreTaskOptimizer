@@ -54,7 +54,7 @@ Changes apply as soon as you save the file. Updates keep your settings.
 
 **Something feels wrong?** Disable the module in your root manager. It restores the original settings right away, without a reboot.
 
-**Phone unstable?** Changing how the kernel schedules work can do that on some devices. Disable the module and reboot: no change survives that.
+**Phone unstable?** Changing how the kernel schedules work can do that on some devices. Disable the module and reboot: no change survives that. If the kernel crashes within 5 minutes of the start twice in a row, the module turns itself off.
 
 **Reporting a problem?** Open an [issue](https://github.com/c0d3h01/CoreTaskOptimizer/issues) and attach `/data/adb/task_optimizer/daemon.log`.
 

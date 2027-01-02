@@ -35,7 +35,8 @@ if [ "$BOOTMODE" = true ]; then
   ui_print "- Installed version $VERSION for $ABI_DIR"
 fi
 
-mkdir -p "$DATA_DIR"
+mkdir -p "$DATA_DIR" || abort "! Cannot create $DATA_DIR"
+rm -f "$DATA_DIR/crash_count" # Of the version before; see service.sh
 if [ -f "$DATA_DIR/config.conf" ]; then
   ui_print "- Kept your settings"
   if [ "$BOOTMODE" = true ]; then
